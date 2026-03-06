@@ -1,0 +1,427 @@
+---
+title: "Clonal outgrowth - RNA-seq"
+author: "Lotta"
+date: "2026-01-21"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(
+  root.dir = "C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Experiments/Drugtest Clonal Outgrowth/"
+)
+```
+
+```{r load libraries}
+library(DESeq2)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(ggpubr)
+library(ggrepel)
+library(org.Mm.eg.db)
+library(GSVA)
+library(ComplexHeatmap)
+```
+
+
+```{r comparing different clones}
+# create coldata
+# Expanded vs disappeared clones --> use df_timefc & change treatment & lfc threshold
+expanded <- df_timefc %>%
+  filter(Treatment == "6",
+         log2FC_day21_vs_day0 > 0) %>%
+  pull(Clone) # %>%
+  sub("^c", "", .) 
+
+disappeared <- df_timefc %>%
+  filter(Treatment == "6",
+         log2FC_day21_vs_day0 < -4.05) %>%
+  pull(Clone) #%>%
+  sub("^c", "", .) 
+```
+
+```{r Script}
+# create coldata
+coldata$Outgrowth <- ifelse(
+  coldata$Clone %in% expanded,
+  "Expanded",
+  ifelse(coldata$Clone %in% disappeared,
+         "Disappeared",
+         " ")
+  )
+
+# only expanded clones
+coldata$Outgrowth <-  ifelse(
+  coldata$Clone %in% expanded,
+  "Expanded",
+  " "
+)
+# remove other clones
+coldata_outgrowth <- coldata %>%
+  filter(Outgrowth != " ")
+
+# factorize
+coldata_outgrowth$Outgrowth <- factor(coldata_outgrowth$Outgrowth, levels = c("Expanded", "Disappeared"))
+
+# edit counts
+cts_outgrowth <- cts[,colnames(cts) %in% coldata_outgrowth$Barcode]
+coldata_outgrowth$Clone <- factor(coldata_outgrowth$Clone)
+
+# create dds
+dds <- DESeqDataSetFromMatrix(
+  countData = cts_outgrowth,
+  colData   = coldata_outgrowth,
+  design    = ~ Outgrowth
+)
+
+keep <- rowSums(counts(dds) >= 10) >= 9
+dds <- dds[keep, ]
+
+# DEseq
+dds <- DESeq(dds)
+# save RDS
+saveRDS(dds, "DESeq2_Eles_7.rds")
+dds <- readRDS("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/R scripts/DESeq2_Eles_7.rds")
+# results
+#res <- results(dds, contrast = c("group", "target", "rest"))
+# lfc shrink
+res_shrunk <- lfcShrink(
+  dds,
+  coef = "Outgrowth_Disappeared_vs_Expanded",
+  type = "apeglm"
+)
+
+```
+
+```{r}
+res_eles <- as.data.frame(res_shrunk)
+res_eles <- res_eles %>%
+  mutate(Expression = ifelse(
+    log2FoldChange > 1 & padj < 0.05,
+    "Upregulated in disappeared clones",
+    ifelse(
+      log2FoldChange < -1 & padj < 0.05,
+      "Upregulated in expanded clones",
+      "Not sig"
+    )
+  )) %>%
+  filter(baseMean >= 10)
+
+sig <- res_eles %>%
+  filter(Expression == "Upregulated in expanded clones") %>%
+  rownames(.)
+# label genes
+labeled <- res_eles %>%
+  filter(Expression != "Not sig")
+
+volcano <- ggplot(res_eles,
+                  aes(log2FoldChange, -log10(padj), colour = Expression)) +
+  annotate("rect",
+           xmin = -Inf, xmax = -1,
+           ymin = -log10(0.05), ymax = Inf,
+           fill = "#F5C227", alpha = 0.15) +
+  annotate("rect",
+           xmin = 1, xmax = Inf,
+           ymin = -log10(0.05), ymax = Inf,
+           fill = "darkblue", alpha = 0.15) +
+scale_color_manual(values = c("Not sig" = "grey", "Upregulated in expanded clones" = "#F5C227", "Upregulated in disappeared clones" = "darkblue")) +
+  geom_point(size = 2) +
+  geom_text_repel(data = labeled,
+                  aes(label = rownames(labeled)),
+                  size = 4.5, color = "black", max.overlaps = 100) +
+  geom_vline(xintercept = c(-1, 1),
+             col = "black", alpha = 0.7, linetype = "dashed") +
+  geom_hline(yintercept = -log10(0.05),
+             col = "black", alpha = 0.7, linetype = "dashed") +
+  annotate("text",
+         x = -2.2, y = 17.5,
+         label = "Upregulated in 
+         expanded clones",
+         color = "#F5C227", fontface = "bold", size = 5) +
+annotate("text",
+         x = 1.9, y = 17.5,
+         label = "Upregulated in 
+         disappeared clones",
+         color = "darkblue", fontface = "bold", size = 5) +
+  theme_bw() +
+  theme(legend.position = "none",
+        axis.text = element_text(size = 14),
+        axis.title = element_text(size = 16)) +
+  coord_cartesian(xlim = c(-3, 2.5))
+volcano 
+
+```
+
+
+```{r heatmap}
+# in case you want to use replicates in heatmap (for elesclomol sensitivity)
+vsd <- vst(dds)
+
+colnames(vsd) <- coldata_outgrowth$UniqueSampleID  # (ensure uniqueSampleID exists in coldata)
+if (!"UniqueSampleID" %in% colnames(coldata_outgrowth)) {
+  warning("Column 'uniqueSampleID' not found in coldata. Using 'Barcode' as unique sample identifier.")
+  coldata_outgrowth$UniqueSampleID <- as.character(coldata_outgrowth$Barcode)
+} else {
+  coldata_outgrowth$UniqueSampleID <- as.character(coldata_outgrowth$UniqueSampleID)
+}
+
+# Extract the assay data from vsd_copy and assign sample names from uniqueSampleID
+expr_mat <- assay(vsd)
+rep_mat <- as.data.frame(expr_mat)
+colnames(rep_mat) <- coldata_outgrowth$Clone_Rep[coldata_outgrowth$Clone %in% c(expanded, disappeared)] # check if this is the correct order tho
+rep_mat <- t(scale(t(as.matrix(rep_mat))))
+
+# select genes
+res <- as.data.frame(res_shrunk)
+res <- res[order(res$padj),]
+hm <- rep_mat[which(rownames(rep_mat) %in% rownames(res) [1:100]),]
+
+# annotations & colors
+outgrowth_col <- c("Expanded" = "#F5C227", "Disappeared" = "darkblue")
+annotation <- coldata_outgrowth
+col_ha <- HeatmapAnnotation(Outgrowth = annotation$Outgrowth,
+                            #Clone = annotation$Clone,
+                            col = list(
+                             # Clone = clone_colors,
+                              Outgrowth = outgrowth_col))
+my_col <- viridis::magma(100)
+breaks <- seq(-3, 3, length.out = 100)
+
+# heatmap
+png("Heatmap_elesclomol.png", width = 600, height = 500)
+Heatmap(hm,
+        show_row_dend = F,
+        show_row_names = F,
+        top_annotation = col_ha,
+        column_split = annotation$Outgrowth,
+        #col = colorRamp2(breaks, magma(100)),
+        heatmap_legend_param = list(
+          title = "Z-scores"
+        )
+        )
+dev.off()
+```
+
+```{r}
+# GSEA hall marks heatmap
+expr_mat <- assay(vsd)
+colnames(expr_mat) <- trimws(as.character(coldata_outgrowth$UniqueSampleID))
+
+# Now run the join and inspect the output
+temp_df <- as.data.frame(expr_mat) %>%
+  tibble::rownames_to_column("Gene") %>%
+  pivot_longer(cols = -Gene, names_to = "Sample", values_to = "Expression") %>%
+  left_join(coldata[, c("UniqueSampleID", "Clone")], 
+            by = c("Sample" = "UniqueSampleID"))
+
+# Collapse replicates based on Clone
+collapsed_vsd <- temp_df %>%
+  group_by(Gene, Clone) %>%
+  summarise(MeanExpression = mean(Expression), .groups = "drop") %>%
+  pivot_wider(names_from = Clone, values_from = MeanExpression) %>%
+  column_to_rownames("Gene") %>%
+  as.matrix()
+
+# =====================================================
+# GSVA USING THE COLLAPSED DATA
+# =====================================================
+# Prepare normalized data for GSVA from the collapsed matrix
+vst_df <- as.data.frame(collapsed_vsd) %>%
+  tibble::rownames_to_column("ensembl_id")
+wiki_gene_sets <- msigdbr::msigdbr(
+  species = "Mus musculus", 
+  category = "C2", 
+  subcollection = "CP:WIKIPATHWAYS"
+)
+hallmark_gene_sets <- msigdbr::msigdbr(
+  species = "Mus musculus", 
+  category = "H"
+)
+
+# Create mapped data frame using the collapsed data
+mapped_df <- data.frame(
+  "entrez_id" = mapIds(org.Mm.eg.db,
+                       keys = vst_df$ensembl_id,
+                       keytype = "SYMBOL",
+                       column = "ENTREZID",
+                       multiVals = "first")
+) %>%
+  dplyr::filter(!is.na(entrez_id)) %>%
+  tibble::rownames_to_column("Ensembl") %>%
+  dplyr::inner_join(vst_df, by = c("Ensembl" = "ensembl_id"))
+
+gene_means <- rowMeans(mapped_df %>% dplyr::select(-Ensembl, -entrez_id))
+mapped_df <- mapped_df %>%
+  dplyr::mutate(gene_means) %>%
+  dplyr::select(Ensembl, entrez_id, gene_means, dplyr::everything())
+
+filtered_mapped_matrix <- mapped_df %>%
+  dplyr::select(-Ensembl, -gene_means) %>%
+  tibble::column_to_rownames("entrez_id") %>%
+  as.matrix()
+
+wiki_list <- split(wiki_gene_sets$entrez_gene, wiki_gene_sets$gs_name)
+hallmarks_list <- split(hallmark_gene_sets$entrez_gene, hallmark_gene_sets$gs_name)
+
+# Ensure gene sets are character vectors
+hallmarks_list <- lapply(hallmarks_list, as.character)
+
+gsvapar <- gsvaParam(
+  exprData = filtered_mapped_matrix,
+  geneSets = hallmarks_list,
+  kcdf = "Gaussian"
+)
+gsva_es <- gsva(gsvapar)
+
+collapsed_coldata <- coldata_outgrowth %>%
+  dplyr::select(Clone, Outgrowth, CNVcluster, Ploidy) %>%
+  distinct() %>%
+  dplyr::mutate(Clone_col = Clone) %>%
+  tibble::column_to_rownames("Clone_col")
+
+relativeabundance <- df_long %>%
+  filter(Day == "21", 
+         Clone %in% c(disappeared, expanded),
+         Treatment %in% c("6")) %>%
+  dplyr::select(Clone, Treatment, RelativeAbundance)
+
+annotation_col <- collapsed_coldata %>%
+  left_join(relativeabundance, by = c("Clone"))
+
+annotation_col <- annotation_col[
+  match(colnames(gsva_es), annotation_col$Clone),
+]
+
+col <- colorRamp2(
+  c(
+    min(annotation_col$RelativeAbundance, na.rm = TRUE),
+    median(annotation_col$RelativeAbundance, na.rm = T),
+    max(annotation_col$RelativeAbundance, na.rm = TRUE)
+  ),
+  c(
+    "darkgreen",  # blue
+    "white",
+    "darkred"   # red
+  )
+  
+)
+
+```
+
+```{r adding all treatments as annotation to heatmap}
+# in case you want all treatments together:
+relativeabundance <- df_long %>%
+  filter(Day == "21",
+         Clone %in% c(disappeared, expanded),
+         Treatment %in% c("1", "2","5","6","8","10","12","14")) %>%
+  dplyr::select(Clone, Treatment, RelativeAbundance) %>%
+  group_by(Treatment) %>%
+  mutate(RelAb_scaled = scales::rescale(RelativeAbundance)) %>%
+  ungroup()
+
+outgrowth_col <- c(
+  "expanded" = "#D55E00",
+  "disappeared" = "#0072B2"
+)
+t1 <- relativeabundance %>% filter(Treatment == "1")  %>% pull(RelativeAbundance)
+t2  <- relativeabundance %>% filter(Treatment == "2")  %>% pull(RelativeAbundance)
+t5  <- relativeabundance %>% filter(Treatment == "5")  %>% pull(RelativeAbundance)
+t6  <- relativeabundance %>% filter(Treatment == "6")  %>% pull(RelativeAbundance)
+t8  <- relativeabundance %>% filter(Treatment == "8")  %>% pull(RelativeAbundance)
+t10 <- relativeabundance %>% filter(Treatment == "10") %>% pull(RelativeAbundance)
+t12 <- relativeabundance %>% filter(Treatment == "12") %>% pull(RelativeAbundance)
+t14 <- relativeabundance %>% filter(Treatment == "14") %>% pull(RelativeAbundance)
+
+make_col_fun <- function(x) {
+
+  pal <- colorRampPalette(brewer.pal(9, "YlGnBu"))(100)
+
+  colorRamp2(
+    seq(min(x, na.rm=TRUE),
+        max(x, na.rm=TRUE),
+        length.out = 100),
+    pal
+  )
+}
+col_t1 <- make_col_fun(t1)
+col_t2  <- make_col_fun(t2)
+col_t5  <- make_col_fun(t5)
+col_t6  <- make_col_fun(t6)
+col_t8  <- make_col_fun(t8)
+col_t10 <- make_col_fun(t10)
+col_t12 <- make_col_fun(t12)
+col_t14 <- make_col_fun(t14)
+
+col_ha <- HeatmapAnnotation(
+  DMSO = t1,
+  Gemcitabine  = t2,
+  `RMC-6236`  = t5,
+  Elesclomol  = t6,
+  Paclitaxel  = t8,
+  Dinaciclib = t10,
+  BAY876 = t12,
+  RSL3 = t14,
+
+  col = list(
+    DMSO = col_t1,
+    Gemcitabine  = col_t2,
+    `RMC-6236`  = col_t5,
+    Elesclomol  = col_t6,
+    Paclitaxel  = col_t8,
+    Dinaciclib = col_t10,
+    BAY876 = col_t12,
+    RSL3 = col_t14
+  ),
+
+  na_col = "grey90"
+)
+
+annotation_col <- collapsed_coldata[
+  match(colnames(gsva_es), collapsed_coldata$Clone),
+  c("Clone", "Outgrowth", "CNVcluster")
+]
+
+```
+
+``` {r}
+# one treatment
+annotation_col_sub <- annotation_col[annotation_col$Clone %in% expanded, , drop = FALSE]
+col_ha <- HeatmapAnnotation(Growth = annotation_col$Outgrowth,
+                            `Relative abundance` = annotation_col$RelativeAbundance,
+                            Ploidy = annotation_col$Ploidy,
+                            `CNV cluster` = annotation_col$CNVcluster,
+                            col = list(Growth = outgrowth_col,
+                                       `Relative abundance` = col,
+                                       `CNV cluster` = cluster_colors,
+                                       Ploidy = ploidy_cols))
+
+# expanded only
+gsva_subset <- gsva_es[, colnames(gsva_es) %in% expanded]
+
+ht <- Heatmap(
+ t(scale(t(gsva_es))),
+  show_row_dend = FALSE,
+  show_row_names = TRUE,
+ top_annotation = col_ha,
+  column_split = annotation_col$Outgrowth,
+  heatmap_legend_param = list(
+      title = "GSVA Z-scores",
+      title_gp = gpar(fontsize = 12, fontface = "bold"),
+      labels_gp = gpar(fontsize = 12),
+      grid_height = unit(5, "mm"),
+      grid_width = unit(5, "mm"),
+      legend_direction = "horizontal",
+      legend_width = unit(10, "line")
+    ),
+ row_names_gp = gpar(size = 2),
+ row_names_max_width = unit(15, "cm"),
+ column_names_gp = gpar(size = 14)
+)
+
+png("Heatmap_GSVA_outgrowths_eles7.png", width = 1300, height = 1000, res = 100)
+
+draw(ht, heatmap_legend_side = "bottom", annotation_legend_side = "left")
+
+dev.off()
+```
+

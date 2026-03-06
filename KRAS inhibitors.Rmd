@@ -1,0 +1,540 @@
+---
+title: "KRAS Inhibitors Analysis"
+author: "Lotta"
+date: "2025-10-17"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(tidytext)
+workdir <- ("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Drugs screen/KRASi/ALL")
+setwd(workdir)
+
+```
+
+```{r load in m objects}
+m_KRASi_10 <- read.csv("m_KRASi_10.csv")
+m_KRASi_20 <- read.csv("m_KRASi_20.csv")
+m_KRASp2_r1 <- read.csv("m_KRASp2_r1.csv")
+```
+
+
+```{r}
+# make them into replicates
+m_KRASp2_r1 <- m_KRASp2_r1 %>%
+  mutate(Replicate = as.numeric(substr(as.character(agent),
+                                       nchar(as.character(agent)),
+                                       nchar(as.character(agent)))))
+m_KRASp2_r1 <- m_KRASp2_r1 %>%
+  mutate(agent = gsub("-[0-9]+$", "", as.character(agent)))
+m_KRASp2_r1$time <- as.numeric(as.character(m_KRASp2_r1$time))
+m_KRASp2_r1$division_time <- as.numeric(as.character(m_KRASp2_r1$division_time))
+
+```
+
+
+```{r}
+# analysing single drugs
+plot_dir <- file.path(getwd(), "Plots R4")
+if (!dir.exists(plot_dir)) dir.create(plot_dir)
+
+# Loop through each drug in the dataset
+for (drug in unique(m_KRASp2_r2$agent)) {
+  message("Processing: ", drug)
+  
+  # Subset data for the current drug
+  m_testdrug <- subset(m_KRASp2_r2, agent == drug)
+  
+  # Run GRfit for this drug
+  drc_output <- GRfit(
+  inputData = m_testdrug,
+  groupingVariables = c("CellLine", "agent", "time"),  # removed "Replicate"
+  case = "C"
+)
+  
+  # Generate dose–response plot (two lines = two clones)
+  p <- GRdrawDRC(
+    drc_output,
+    min = 10^(-3),
+    max = 10,
+    plotly = FALSE
+  ) +
+    ggtitle(drug) +
+    theme_minimal(base_size = 12)
+  
+  # Save the plot
+  plot_file <- file.path(plot_dir, paste0(gsub("[^A-Za-z0-9]", "_", drug), ".png"))
+  ggsave(plot_file, p, width = 6, height = 4, dpi = 300)
+}
+
+message("✅ APlots saved in: ", plot_dir)
+```
+
+```{r create bar graphs per drug of all clones}
+#read all the files with the sensitivity data
+file.pattern='*MeanValues_part1*'
+files <- list.files(path=".", pattern=file.pattern, recursive=T, full.names=TRUE)
+x <- lapply(files, read.csv, sep="\t", header=TRUE)
+
+#make the giant table
+x <- lapply(files, function(f) {
+  df <- read.delim(f, header = TRUE, stringsAsFactors = FALSE)
+
+  if ("CellLine" %in% colnames(df)) {
+    df <- dplyr::rename(df, cell_line = CellLine)
+  }
+
+  if ("cell_line" %in% colnames(df)) {
+    df$cell_line <- as.character(df$cell_line)
+  }
+
+  df
+})
+
+# combine safely
+y <- bind_rows(x)
+auc<-y[,c(1,2,5)]
+
+# make agents similar
+auc$agent <- sub("-[0-9]+$", "", auc$agent)
+
+# remove cellline
+auc$cell_line <- sub("^16992C", "", auc$cell_line)
+```
+
+```{r}
+# --- Reorder clones within each agent ---
+mean_auc <- auc %>%
+  mutate(cell_line_ordered = reorder_within(cell_line, meanAUC, agent)) %>%
+  group_by(cell_line, agent) %>%
+  summarise(mAUC = mean(meanAUC)) 
+  
+auc_mean <- auc %>%
+  group_by(cell_line, agent) %>%
+  summarise(mAUC = mean(meanAUC)) %>%
+  mutate(cell_line = paste0("c", cell_line))
+
+# --- Plot ---
+KRASplot <- ggplot(
+  auc,
+  aes(x = cell_line_ordered, y = meanAUC, fill = agent)
+) +
+  stat_summary(fun = mean, geom = "col") +
+scale_fill_manual(values = c("BI2865" ="#0072B2", "MRTX1133" = "#CC79A7", "RMC-6236" = "#E69F00","RMC-7977" = "#009E73")) +
+  #scale_fill_manual(values = clone_colors) +
+  stat_summary(
+    fun.data = mean_sdl,
+    fun.args = list(mult = 1),
+    geom = "errorbar",
+    width = 0.2,
+    color = "black",
+    show.legend = FALSE
+  ) +
+  geom_jitter(width = 0.05, size = 1.3, color = "black", alpha = 0.8) +
+geom_hline(
+    data = auc %>% 
+      group_by(agent) %>% 
+      summarise(yintercept = mean(meanAUC, na.rm = TRUE)),
+    aes(yintercept = yintercept),
+    color = "black",
+    linetype = "dotted",
+    linewidth = 0.8
+  ) +
+
+  facet_wrap(~agent, nrow = 1, scale = "free_x") +
+  scale_x_reordered() +   # <<— VERY IMPORTANT
+  theme_linedraw() +
+  labs(
+    x = "Clones",
+    y = "Mean AUC"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 90, size = 10),
+    axis.text.y = element_text(size = 16),
+    panel.spacing = unit(1, "lines"),
+    legend.position = "none",
+    strip.text = element_text(size = 20, face = "bold"),
+    axis.title = element_text(size = 19),
+    strip.background = element_rect(
+      fill = "black",
+      color = "black",
+      linewidth = 0.6
+    ),
+  )
+KRASplot
+
+ggsave("KRASi_plot.png", KRASplot, width = 18)
+```
+
+```{r correlation plot}
+# transform data
+auc_transformed <- auc %>%
+  group_by(cell_line, agent) %>%
+  summarise(meanAUC = mean(meanAUC, na.rm = T)) %>%
+  pivot_wider(names_from = agent,
+              values_from = meanAUC) 
+
+# dot plot use wide data
+corr_value_RMC6MRTX <- cor(auc_transformed$`RMC-6236`,
+                  auc_transformed$`MRTX1133`,
+                  method = "pearson")
+corr_value <- cor(auc_transformed$`RMC-7977`,
+                  auc_transformed$`RMC-6236`,
+                  method = "pearson")
+
+# Create plot
+correlationplot <- ggplot(auc_transformed, aes(`RMC-7977`, `RMC-6236`)) +
+  geom_point(size = 3) + 
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  annotate("text",
+           x = Inf, y = -Inf,
+           label = paste0("R = ", round(corr_value, 3)),
+           hjust = 1.1, vjust = -1.1,
+           size = 8) +
+  theme_minimal() +
+  labs(
+    title = "Mean AUC RMC-7977 vs RMC-6236"
+  ) +
+  theme(axis.title = element_text(size = 20),
+        axis.text = element_text(size = 18),
+        title = element_text(size = 20)) +
+  facet_wrap()
+
+correlationplot
+ggsave("Correlation_RMC6236vsRMC-7977.png", correlationplot)
+```
+
+
+```{r most variable clones per drug}
+highestAUC_KRASi <- auc %>%
+  filter(agent == "MRTX1133") %>%
+  group_by(agent, cell_line) %>%
+  summarise(meanAUC = mean(meanAUC, na.rm = TRUE), .groups = "drop") %>%
+  arrange(desc(meanAUC)) %>%
+  slice(1) %>%
+  pull(cell_line)
+
+lowestAUC_KRASi <- auc %>%
+  filter(agent == "MRTX1133") %>%
+  group_by(agent, cell_line) %>%
+  summarise(meanAUC = mean(meanAUC, na.rm = TRUE), .groups = "drop") %>%
+  arrange(desc(meanAUC)) %>%
+  slice(20) %>%
+  pull(cell_line)
+```
+
+
+```{r}
+# for comparative analyses
+auc_mean <- auc %>%
+  mutate(Replicate = as.numeric(substr(as.character(agent),
+                                       nchar(as.character(agent)),
+                                       nchar(as.character(agent)))))
+auc_mean <- auc %>%
+  mutate(agent = gsub("-[0-9]+$", "", as.character(agent))) 
+
+agent_means <- auc %>%
+  group_by(agent, cell_line) %>%
+  summarise(mAUC = mean(meanAUC, na.rm = TRUE))
+
+s <- auc_mean %>%
+  dplyr::select(agent, cell_line, mAUC) %>%
+  pivot_wider(names_from = cell_line, values_from = mAUC)
+
+snm <- s %>% 
+  dplyr::select(-agent)
+m <- as.matrix(snm)
+rownames(m) <- s$agent
+
+# old
+s<-spread(agent_means, cell_line, mAUC) 
+sn<-s 
+snm<-sn[,-1] 
+rownames(snm)<-sn$agent
+m<-as.matrix(snm)
+
+# heatmaps
+pheatmap(m, fontsize_row = 5, cluster_rows=F, cluster_cols = F, cellwidth = 12, cellheight = 3.4, show_rownames = T)
+pheatmap(m, cluster_rows=F,angle_col = 90, cluster_cols=T, clustering_distance_cols="euclidean", scale="row", fontsize_row=5, show_rownames = T, breaks = seq(-2.5, 3, length.out = 100))
+```
+```{r ploidy}
+# create ploidy column
+ploidy.df <- read_xlsx("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Ploidy/Ploidy.xlsx")
+
+ploidy.df <- ploidy.df %>%
+  mutate(cell_line = as.character(CellLine))
+
+# build annotation table (rownames MUST match colnames(m))
+ann_col <- ploidy.df %>%
+  distinct(cell_line, Ploidy) %>%
+  tibble::column_to_rownames("cell_line")
+
+# reorder annotation rows to match heatmap columns
+ann_col <- ann_col[colnames(m), , drop = FALSE]
+
+pheatmap(
+  m,
+  annotation_col = ann_col,
+  cluster_rows = FALSE,
+  cluster_cols = TRUE,
+  scale = "row",
+  angle_col = 90
+)
+```
+
+
+```{r IC50 plot} 
+# create dataframe <- I did not use IC50s as comparable values in my project
+IC50_KRASi <- y %>%
+  select(cell_line, agent, meanIC50)
+
+  # make agents similar
+IC50_KRASi$agent <- sub("-[0-9]+$", "", IC50_KRASi$agent)
+
+  # remove cellline
+IC50_KRASi$cell_line <- gsub("16992C", "", IC50_KRASi$cell_line)
+IC50_KRASi$cell_line <- factor(IC50_KRASi$cell_line, levels = as.character(1:20))
+
+  # remove infinites
+IC50_KRASi <- IC50_KRASi[!is.infinite(IC50_KRASi$meanIC50), ]
+
+# create bargraph
+KRASplot <- ggplot(IC50_KRASi, aes(x = cell_line, y = meanIC50, fill = agent)) +
+  # Bars = mean across replicates
+  stat_summary(fun = mean, geom = "col") +
+  
+  # Error bars = standard deviation
+  stat_summary(
+    fun.data = mean_sdl,
+    fun.args = list(mult = 1),
+    geom = "errorbar",
+    width = 0.2,
+    color = "black",
+    show.legend = FALSE
+  ) +
+  
+  # Individual dots
+  geom_jitter(width = 0.05, size = 1.3, color = "black", alpha = 0.8) +
+  
+  # --- Add per-agent average line ---
+  geom_hline(
+    data = IC50_KRASi %>%
+      group_by(agent) %>%
+      summarise(yintercept = mean(meanIC50, na.rm = TRUE)),
+    aes(yintercept = yintercept),
+    color = "black",
+    linetype = "dotted",
+    linewidth = 0.5
+  ) +
+  
+  facet_wrap(~agent, nrow = 1, scales = "free_y") +
+  theme_linedraw() +
+  labs(
+    x = "Clone",
+    y = "Mean IC50",
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 50, hjust = 1, size = 13),
+    axis.text.y = element_text(size = 13),
+    panel.spacing = unit(1, "lines"),
+    legend.position = "none",
+    strip.text = element_text(size = 18, face = "bold"),
+    axis.title = element_text(size = 18)
+  )
+
+KRASplot
+
+ggsave("KRASi_IC50_plot.png", KRASplot, width = 17)
+```
+
+```{r doubling time }
+# make correlation plot between doubling time and drug resistance
+# load in dt
+dt_16992 <- read.delim("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/doublingtimes/GrowthCurve_DT.txt", header = T, sep ="\t")
+
+ # remove the extra empty columns (idk why)
+dt_16992$CellLine <- factor(dt_16992$CellLine)
+dt_16992$CellLine <- paste0("c", dt_16992$CellLine)
+dt_16992$DoublingTime <- gsub(",", ".", dt_16992$DoublingTime)
+dt_16992$DoublingTime <- as.numeric(dt_16992$DoublingTime)
+
+# add meanAUC values
+dt_KRAS <- dt_16992 %>%
+  left_join(auc_mean, by = join_by(CellLine == cell_line)) 
+auc_mean$cell_line <- as.factor(auc_mean$cell_line)
+dt_16992$CellLine <- as.factor(dt_16992$CellLine)
+# for now I miss C21-40 so remove these
+dt_16992 <- na.omit(dt_16992)
+
+corr_df <- dt_KRAS %>%
+  group_by(agent) %>%
+  summarise(
+    n = sum(complete.cases(DoublingTime, mAUC)),
+    r = cor(DoublingTime, mAUC, use = "complete.obs", method = "pearson"),
+    p = cor.test(DoublingTime, mAUC, method = "pearson")$p.value,
+    .groups = "drop"
+  ) %>%
+  mutate(
+    label = paste0("R = ", round(r, 2),
+                   "\n", "p = ", signif(p, 2))
+  )
+
+dt_corrplot <- ggplot(dt_KRAS, aes(DoublingTime, mAUC, colour = agent)) +
+  geom_point(size = 3) +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  scale_color_manual(values = c("BI2865" ="#0072B2", "MRTX1133" = "#CC79A7", "RMC-6236" = "#E69F00","RMC-7977" = "#009E73")) +
+  facet_wrap(~agent, scales = "free_y", nrow = 1) +
+  geom_text(
+    data = corr_df,
+    aes(label = label),
+    x = Inf, y = -Inf,
+    hjust = 1.1, vjust = -1.1,
+    size = 5,
+    inherit.aes = FALSE
+  ) +
+  theme_linedraw() +
+  labs(y = "Mean AUC", x = "Doubling time (h)") +
+  theme(
+    legend.position = "none",
+    strip.text = element_text(size = 25, face = "bold"),
+    axis.title = element_text(size = 20),
+    axis.text = element_text(size = 20)
+  )
+
+dt_corrplot
+
+ggsave("dt_KRAS_corrplot.png", dt_corrplot, width = 24)
+
+```
+```{r}
+# KRAS expression correlation to mAUC
+expr <- counts(dds, normalized = TRUE)["Pld1", ]
+expr_log <- log2(expr + 1)
+
+df <- data.frame(
+  clone = colData(dds)$Clone,
+  expr = expr
+)
+clone_expr <- aggregate(expr ~ clone, df, mean)
+clone_expr <- clone_expr %>%
+  left_join(auc_mean, join_by(clone == cell_line))
+clone_expr <- clone_expr %>%
+  filter(agent %in% c("RMC-7977", "RMC-6236"))
+# plot
+kras <- ggplot(clone_expr, aes(x = expr, y = mAUC)) +
+  geom_point(size = 3) +
+  facet_wrap(~agent) +
+  geom_smooth(method = "lm", se = TRUE) +
+  stat_cor(method = "spearman",  # or "pearson"
+           label.x = min(clone_expr$expr),
+           label.y = max(clone_expr$mAUC),
+           size = 5) +
+  theme_bw() +
+  theme(axis.text = element_text(size = 14),
+        axis.title = element_text(size = 18),
+        strip.background = element_rect(fill = "black", color = "black", linewidth = 0.6),
+        strip.text = element_text(colour = "white", face = "bold", size = 18)) +
+  labs(x = "Expression of Gsk3b",
+       y = "mean AUC")
+kras
+ggsave("correlation_Gsk3_AUC_RMC7.png", kras, width = 10)
+```
+
+```{r}
+# single conc. 95 drugs
+palette <- viridisLite::viridis(100, option = "magma")
+breaks <- c(seq(min(mat_filtered), 1, length.out = 99), max(mat_filtered))
+
+row_variances <- apply(mat, 1, var)
+
+# Select top 5 most variable drugs
+top5_drugs <- names(sort(row_variances, decreasing = TRUE))[1:5]
+
+# Subset the matrix to only these top drugs
+mat_top <- mat[top5_drugs, ]
+
+# Reorder variances to match the heatmap after transpose
+var_top <- row_variances[top5_drugs]
+
+# Create a barplot annotation for variance (bottom of heatmap after transpose)
+row_ha <- rowAnnotation(
+  Variance = anno_barplot(var_top,
+                           border = FALSE,
+                           gp = gpar(fill = "black"))
+)
+
+# Save heatmap to PNG
+png("Heatmap.png", height = 1000, width = 1000)
+Heatmap(mat,                      # transpose so drugs are columns
+        cluster_rows = TRUE,
+        cluster_columns = TRUE,
+        show_row_dend = FALSE,
+        show_column_dend = FALSE,
+        show_row_names = F,
+        name = "Cell Viability",        # rotate column labels (drugs)
+        row_names_gp = gpar(fontsize = 5),
+        column_names_gp = gpar(fontsize = 12))
+dev.off()
+```
+```{r comparing RMC7977} 
+
+score_df <- as.data.frame(t(gsva_es)) %>%
+  rownames_to_column("Clone") %>%
+  pivot_longer(
+    -Clone,
+    names_to = "pathway",
+    values_to = "score"
+  )
+
+kras_df <- coldata %>%
+  select(Clone, KRAS) %>%
+  left_join(score_df, by = "Clone") 
+kras_df <- kras_df %>%
+  #filter(pathway %in% c("HALLMARK_MYC_TARGETS_V1", "HALLMARK_MYC_TARGETS_V2", "HALLMARK_KRAS_SIGNALING_DN", "HALLMARK_KRAS_SIGNALING_UP"))%>%
+  filter(pathway %in% c("HALLMARK_MYC_TARGETS_V1", "HALLMARK_MYC_TARGETS_V2", "HALLMARK_G2M_CHECKPOINT", "HALLMARK_E2F_TARGETS")) %>%
+  mutate(pathway = gsub("HALLMARK_", "", pathway))
+
+kras_df_myc <- kras_df %>%
+  filter(pathway %in% c("MYC_TARGETS_V1", "MYC_TARGETS_V2"))
+kras_df_kras <- kras_df %>%
+  filter(pathway %in% c("KRAS_SIGNALING_DN", "KRAS_SIGNALING_UP"))
+
+stats_df <- kras_df_kras %>%
+  group_by(pathway) %>%
+  wilcox_test(score ~ KRAS) %>%   # GSVA not always perfectly normal
+  adjust_pvalue(method = "BH") %>%
+  add_significance("p.adj")
+
+
+KRASplot <- ggplot(
+  kras_df,
+  aes(x = KRAS, y = score, fill = KRAS)
+) +
+  geom_boxplot(width = 0.5) +
+  geom_jitter(width = 0.05, size = 1.3,
+              color = "black", alpha = 0.8) +
+  scale_fill_manual(values = c(
+    "Resistant" = "darkred",
+    "Sensitive" = "darkgreen"
+  )) +
+  facet_wrap(~ pathway) +
+  theme_linedraw() +
+  stat_compare_means(
+  method = "wilcox.test",
+  label = "p.signif"
+) +
+  labs(y = "GSVA score",
+       x = "",
+       fill = "RMC-7977 sensitivity") +
+  theme(axis.text = element_text(size = 14),
+        axis.title = element_text(size = 16),
+        strip.text = element_text(size = 14, face = "bold"))
+KRASplot
+ggsave("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/RNA-seq/Plots/KRAS_RMC7977.png", KRASplot, width = 9)
+```
+

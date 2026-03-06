@@ -1,0 +1,898 @@
+---
+title: "RNA-seq 16992 clones"
+author: "Lotta"
+date: "2025-12-08"
+output: html_document
+---
+```{r set wd}
+workdir <- "C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/RNA-seq/"
+setwd(workdir) # use in console
+```
+
+
+```{r load packages}
+# install
+
+# LOAD LIBRARIES
+#install.packages("pals")
+library(pals)
+library(RColorBrewer)
+library(EnhancedVolcano)
+library("DESeq2")
+library("RNAseqQC")
+library("tidyr")
+library("ensembldb")
+library("dplyr")
+library("ggplot2")
+library("purrr")
+library("tidyr")
+library("tibble")
+library("magrittr")
+library("reshape2")
+library(org.Mm.eg.db)
+library(AnnotationDbi)
+library(GSEABase)
+library(pheatmap)
+library(GSVA)
+library(apeglm)
+library(PCAtools)
+library(vsn)
+library(edgeR)
+library(fgsea)
+library(clusterProfiler)
+library(dplyr)
+```
+
+```{r load in data}
+# IMPORT DATA
+cts <- read.table("670CS_DGE_Matrix.txt", header = TRUE, sep = "\t")
+coldata <- read.table("670CS_SampleAnnotation.txt", header = TRUE, sep = "\t")
+
+# RENAME COLUMNS FOR CLARITY
+colnames(coldata)[9] <- "CellLine"
+colnames(coldata)[10] <- "Rep"
+colnames(coldata)[11] <- "Clone"
+coldata$Clone <- factor(coldata$Clone)
+coldata <- coldata[c(1:120, 193),]
+
+# grouping variables
+coldata$Clone_Rep <- paste(coldata$Clone, coldata$Rep, sep = "_")
+
+# SET UP COUNT MATRIX
+rownames(cts) <- cts[,1]
+cts <- cts[,c(2:121)]
+if(all(colnames(cts) == coldata[c(1:120),"Barcode"])) { print("alles Gut!") }
+cts <- cts[, coldata[c(1:120),"Barcode"]]
+if(all(colnames(cts) == coldata[c(1:120),"Barcode"])) { print("alles Gut!") }
+
+# remove last row (parental)
+coldata <- coldata[c(1:120),]
+```
+
+
+```{r bulk data}
+# bulk 16992 cell line RNA-seq
+bulk_RNA_16992 <- readRDS("RNA_16992_counts_metadata.rds")
+# load
+bulk_RNA_16992 <- bulk_RNA_16992$counts
+counts_bulk <- bulk_RNA_16992 %>%
+  as.data.frame() %>%
+  rownames_to_column(var = "ensembl_gene_id") 
+colnames(counts_bulk) <- c("ensembl_gene_id", "parental")
+
+# map gene symbols
+gene_map <- mapIds(
+  org.Mm.eg.db,
+  keys = counts_bulk$ensembl_gene_id,
+  keytype = "ENSEMBL",
+  column = "SYMBOL",
+  multiVals = "first"
+)
+counts_bulk$gene_symbol <- gene_map
+
+# add bulk to cts (creates NAs)
+cts_merged <- cts %>%
+  mutate(gene_symbol = rownames(cts)) %>%
+  left_join(counts_bulk,
+        join_by(gene_symbol == gene_symbol)
+        ) %>%
+  dplyr::filter(!is.na(parental)) 
+rownames(cts_merged) <- cts_merged$ensembl_gene_id
+cts_merged$gene_symbol <- NULL
+cts_merged$ensembl_gene_id <- NULL
+```
+
+```{r clonal characteristic}
+# create coldata <- depending on comparison you want to make or which annotation you want to add
+aneuploid_clones <- c("c14", "c18", "c24", "c26", "c39")
+mixed_clones <- c("c16", "c36")
+resistant_clone <- c("c16")
+sensitive_clone <- c("c6", "c9", "c17")
+clustered_clones <- c("c1","c7","c15", "c22", "c31", "c32", "c33", "c34")
+RMC6236_sensitive_clone <- auc_mean %>%
+  filter(agent == "RMC-6236", mAUC < 0.41) %>%
+  pull(cell_line)
+RMC6236_sensitive_clone <- paste0("c", RMC6236_sensitive_clone)
+RMC6236_resistant_clone <- auc_mean %>%
+  filter(agent == "RMC-6236", mAUC > 0.642) %>%
+  pull(cell_line)
+RMC6236_resistant_clone <- paste0("c", RMC6236_resistant_clone)
+fastest_clones <- c("c23", "c9")
+slowest_clones <- c("c2", "c6")
+RMC7_sens <- c("c7", "c31", "c33", "c34")
+RMC7_res <- c("c4", "c12", "c37", "c39")
+```
+
+```{r Script}
+# create coldata
+# ploidy
+coldata$Ploidy <- ifelse(
+  coldata$Clone %in% aneuploid_clones,
+  "Aneuploid",
+  ifelse(coldata$Clone %in% mixed_clones,
+         "Mixed",
+         "Diploid")
+)
+
+# clusters
+coldata$Cluster <- ifelse(
+  coldata$Clone %in% clustered_clones,
+  "A",
+  "B")
+
+# KRAS sensitivity
+coldata$KRAS <- ifelse(
+  coldata$Clone %in% RMC7_sens,
+  "Sensitive",
+  ifelse(coldata$Clone %in% RMC7_res,
+  "Resistant",
+  " ")
+)
+coldata <- coldata %>%
+  filter(KRAS != " " )
+
+# growth
+coldata$Growth <- ifelse(
+  coldata$Clone %in% fastest_clones,
+  "Fastest",
+  ifelse(coldata$Clone %in% slowest_clones,
+         "Slowest",
+         "")
+)
+coldata <- coldata %>%
+  dplyr::filter(Growth %in% c("Fastest", "Slowest"))
+
+# parental
+coldata$condition <- ifelse(
+  coldata$Clone == "parental",
+  "Parental",
+  "Subclone"
+)
+
+# CNV clusters
+coldata$CNVcluster <- ifelse(
+  coldata$Clone %in% C1, "C1",
+  ifelse(
+    coldata$Clone %in% C2, "C2",
+    ifelse(
+      coldata$Clone %in% C3, "C3",
+      ifelse(
+        coldata$Clone %in% C4, "C4",
+        "none"
+      )
+    )
+  )
+)
+# make characteristic into factor
+coldata2$group <- factor(coldata2$group, levels = c("Diploid", "Aneuploid"))
+coldata$Ploidy <- factor(coldata$Ploidy, levels = c("Diploid", "Aneuploid", "Mixed"))
+coldata$KRAS <- factor(coldata$KRAS, levels = c("Sensitive", "Resistant"))
+coldata$Cluster <- factor(coldata$Cluster,levels = c("A", "B"))
+coldata$Growth <- factor(coldata$Growth, levels = c("Fastest", "Slowest"))
+coldata$condition <- factor(coldata$condition, levels = c("Subclone", "Parental"))
+coldata$Clone <- factor(coldata$Clone)
+coldata$CNVcluster <- factor(coldata$CNVcluster, levels = c("C1", "C2", "C3", "C4", "none"))
+
+# subset counts to coldata 
+cts2 <- cts[colnames(cts) %in% coldata$Barcode]
+
+# create dds
+dds <- DESeqDataSetFromMatrix(
+  countData = cts2,
+  colData   = coldata,
+  design    = ~ KRAS
+)
+
+dds$Clone <- factor(dds$Clone)
+
+# if you want to compare clones to parental
+dds$Clone <- relevel(dds$Clone, ref = "parental")
+
+# filtering (choose smallest groupsize)
+keep <- rowSums(counts(dds) >= 10) >= 12
+dds <- dds[keep, ]
+
+# perform DESeq 
+    # normal
+dds <- DESeq(dds)
+    # LRT will show genes overall effected by Clone
+dds <- DESeq(dds, test = "LRT", reduced = ~ 1)
+    # with parental 
+dds <- DESeq(
+  dds,
+  fitType = "parametric"
+)
+
+# save dds
+saveRDS(dds, file = "C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/RNA-seq/dds_DESeq2_RMC7.rds")
+
+# load in correct dds
+dds <- readRDS("dds_DESeq2_RMC7.rds")
+```
+
+```{r vsd}
+vsd <- vst(dds)
+colnames(vsd) <- coldata$UniqueSampleID  
+vsd_copy <- vsd
+```
+
+```{r control}
+# (Optional) Quality control: mean-sd plot
+mean_sd_plot(vsd) 
+ggsave(
+  filename = "Plots/meansdplot.png",
+  plot = meansd
+)
+meanSdPlot(assay(vsd))
+ntd <- normTransform(dds)
+meanSdPlot(assay(ntd))
+```
+
+```{r starting heatmaps}
+# countmatrix
+mat <- assay(vsd)
+gene_variances <- apply(mat, 1, var)
+top_var_genes <- names(sort(gene_variances, decreasing = TRUE))[1:500]
+mat_top <- mat[top_var_genes, ]
+head(mat_top)
+```
+
+```{r PCA}
+# plot PCA
+  # with parental 
+vsd$Clone <- factor(
+  vsd$Clone,
+  levels = c(paste0("c", 1:40), "parental")
+)
+
+# choose intgroup
+  #plotPCA
+plotPCA <- plotPCA(vsd, intgroup = c("Outgrowth"), returnData = F) +
+  theme_linedraw() +
+  scale_color_manual(values = outgrowth_col) +
+  labs(color = "Growth")
+
+  #ggplot
+pcaData <- plotPCA(vsd, intgroup = c("Outgrowth"), returnData = T)
+plotPCA <- ggplot(pcaData, aes(PC1, PC2, color = Outgrowth, label = Clone)) +
+  geom_point(size = 3.5) +
+  geom_text_repel(vjust = -1, size = 4, color = "black" ) +   
+  theme_linedraw() +
+  scale_color_manual(values = outgrowth_col) +
+  labs(color = "Elesclomol sensitivity", # check these in plotPCA first:
+       x = "PC1: 33% variance",
+       y = "PC2: 20% variance") +
+  theme(axis.text = element_text(size = 16),
+        axis.title = element_text(size = 20),
+        legend.text = element_text(size = 16),
+        legend.title = element_text(size = 18))
+
+ggsave("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/RNA-seq/Plots/PCA_Eles7.png", plotPCA, width = 10)
+
+# or collapse biological reps first & then run PCA
+dds_collapsed <- collapseReplicates(dds, 
+                                    groupby = dds$Clone, 
+                                    run = dds$BiologicalRep)
+vsd_collapsed <- vst(dds_collapsed)
+```
+
+```{r collapse reps}
+colnames(vsd_copy) <- coldata$UniqueSampleID  # (ensure uniqueSampleID exists in coldata)
+
+if (!"UniqueSampleID" %in% colnames(coldata)) {
+  warning("Column 'uniqueSampleID' not found in coldata. Using 'Barcode' as unique sample identifier.")
+  coldata$UniqueSampleID <- as.character(coldata$Barcode)
+} else {
+  coldata$UniqueSampleID <- as.character(coldata$UniqueSampleID)
+}
+
+# Optionally, trim whitespace
+coldata$UniqueSampleID <- trimws(coldata$UniqueSampleID)
+
+# Extract the assay data from vsd_copy and assign sample names from uniqueSampleID
+expr_mat <- assay(vsd_copy)
+colnames(expr_mat) <- trimws(as.character(coldata$UniqueSampleID))
+
+# Now run the join and inspect the output
+temp_df <- as.data.frame(expr_mat) %>%
+  rownames_to_column("Gene") %>%
+  pivot_longer(cols = -Gene, names_to = "Sample", values_to = "Expression") %>%
+  left_join(coldata[, c("UniqueSampleID", "Clone")], 
+            by = c("Sample" = "UniqueSampleID"))
+
+# Collapse replicates based on Clone
+collapsed_vsd <- temp_df %>%
+  group_by(Gene, Clone) %>%
+  summarise(MeanExpression = mean(Expression), .groups = "drop") %>%
+  pivot_wider(names_from = Clone, values_from = MeanExpression) %>%
+  column_to_rownames("Gene") %>%
+  as.matrix()
+
+# Check dimensions of the collapsed matrix
+print(dim(collapsed_vsd))
+
+# =====================================================
+# GSVA USING THE COLLAPSED DATA
+# =====================================================
+# Prepare normalized data for GSVA from the collapsed matrix
+vst_df <- as.data.frame(collapsed_vsd) %>%
+  tibble::rownames_to_column("ensembl_id")
+
+wiki_gene_sets <- msigdbr::msigdbr(
+  species = "Mus musculus", 
+  category = "C2", 
+  subcollection = "CP:WIKIPATHWAYS"
+)
+hallmark_gene_sets <- msigdbr::msigdbr(
+  species = "Mus musculus", 
+  category = "H"
+)
+
+wiki_list <- split(wiki_gene_sets$entrez_gene, wiki_gene_sets$gs_name)
+hallmarks_list <- split(hallmark_gene_sets$entrez_gene, hallmark_gene_sets$gs_name)
+
+# Create mapped data frame using the collapsed data
+mapped_df <- data.frame(
+  "entrez_id" = mapIds(org.Mm.eg.db,
+                       keys = vst_df$ensembl_id,
+                       keytype = "SYMBOL",
+                       column = "ENTREZID",
+                       multiVals = "first")
+) %>%
+  dplyr::filter(!is.na(entrez_id)) %>%
+  tibble::rownames_to_column("Ensembl") %>%
+  dplyr::inner_join(vst_df, by = c("Ensembl" = "ensembl_id"))
+
+# (Optional) Check for duplicate entrez_ids
+gene_means <- rowMeans(mapped_df %>% dplyr::select(-Ensembl, -entrez_id))
+mapped_df <- mapped_df %>%
+  dplyr::mutate(gene_means) %>%
+  dplyr::select(Ensembl, entrez_id, gene_means, dplyr::everything())
+
+filtered_mapped_matrix <- mapped_df %>%
+  dplyr::select(-Ensembl, -gene_means) %>%
+  group_by(entrez_id) %>%
+  summarise(across(everything(), mean), .groups = "drop") %>%
+  tibble::column_to_rownames("entrez_id") %>%
+  as.matrix()
+
+# Ensure gene sets are character vectors
+hallmarks_list <- lapply(hallmarks_list, as.character)
+
+gsvapar <- gsvaParam(
+  exprData = filtered_mapped_matrix,
+  geneSets = hallmarks_list,
+  kcdf = "Gaussian"
+)
+gsva_es <- gsva(gsvapar)
+# most variable ones
+gsva_var <- apply(gsva_es, 1, var)
+gsva_var_sorted <- sort(gsva_var, decreasing = TRUE)
+head(gsva_var_sorted, 3)
+
+# =====================================================
+# Create collapsed sample metadata (if not already created)
+# =====================================================
+collapsed_coldata <- coldata %>%
+  dplyr::select(Clone) %>%
+  distinct() %>%
+  dplyr::mutate(Clone_col = Clone) %>%
+  tibble::column_to_rownames("Clone_col")
+
+# =====================================================
+# GSVA HEATMAP WITH COLLAPSED SAMPLE ANNOTATIONS
+# =====================================================
+annotation_col <- collapsed_coldata[c("Clone", "CNVcluster", "Ploidy", "KRAS")] # choose characteristics
+rownames(annotation_col) <- collapsed_coldata$Clone
+
+# Plot the GSVA heatmap using the collapsed annotations
+png("Plots/gsva_heatmap.png", width = 2000, height = 1200, res = 300)
+pheatmap(
+  gsva_es,
+  scale = "row",
+  cluster_rows = T,
+  cluster_cols = T,
+  show_rownames = TRUE,
+  show_colnames = TRUE,
+  fontsize_row = 4,
+  fontsize_col = 7,
+  main = "GSVA Enrichment Scores Heatmap",
+  treeheight_row = 0,
+  legend = TRUE,
+  name = "GSVA score"
+  
+)
+dev.off()
+
+# complex heatmap:
+  # color for AUC values
+auc_col_fun <- colorRamp2(
+  c(
+    min(annot_col$mAUC, na.rm = TRUE),
+    median(annot_col$mAUC, na.rm = T),
+    max(annot_col$mAUC, na.rm = TRUE)
+  ),
+  c(
+    "darkgreen",  # blue
+    "white",
+    "darkred"   # red
+  )
+)
+
+annot_col <- coldata[c("Clone", "Ploidy", "CNVcluster")]
+annot_col <- annot_col[!duplicated(annot_col$Clone), ] 
+annot_col <- annot_col[
+  match(colnames(gsva_es), annot_col$Clone),
+]
+
+# top annotation
+ha <- HeatmapAnnotation(
+  `CNV cluster` = annot_col$CNVcluster,
+  Ploidy = annot_col$Ploidy,
+  `RMC-7977 sensitivity` = annot_col$KRAS,
+  col = list(
+    `CNV cluster` = cluster_colors,
+    Ploidy = ploidy_cols,
+    `RMC-7977 sensitivity` = KRAS_cols
+  )
+)
+  # scale
+hm <- t(scale(t(gsva_es)))
+annot_col <- annot_col[colnames(hm), , drop = FALSE]
+  # draw
+ ht <- Heatmap(t(scale(t(gsva_es))),
+  show_row_dend = FALSE,
+  show_column_dend = TRUE,
+  cluster_columns = TRUE,
+  top_annotation = ha,
+  column_split = annot_col$KRAS,
+  row_names_gp = gpar(fontsize = 12),
+   heatmap_legend_param = list(
+      legend_direction = "horizontal",
+      legend_width = unit(5, "line"),
+      title = "Gene Z-scores",
+      legend_position = "bottom" ,
+      grid_height = unit(5, "mm"),
+      grid_width = unit(5, "mm")
+    ),
+    column_gap = unit(1, "mm"),
+    column_names_gp = gpar(fontsize = 14),
+ row_names_max_width = unit(15, "cm")
+)
+
+png("heatmap_GSVA_RMC7_ALLinfo.png", height = 700, width = 1000)
+draw(ht, 
+     heatmap_legend_side = "bottom",
+     annotation_legend_side = "left")
+dev.off()
+```
+
+```{r variable genes}
+# visualize top variable genes
+mat <- assay(vsd)
+gene_var <- apply(mat, 1, var)
+top_genes <- names(sort(gene_var, decreasing = TRUE))[1:4]
+head(top_genes)
+```
+
+```{r countplots}
+# choose interesting genes, compare between all clones or per group
+ENSMUS <- plotCounts(dds, gene = "Kras", intgroup = c("KRAS"), returnData = T) 
+
+# violin or box plots of clustered clones
+counts <- ggplot(ENSMUS, aes(x = reorder(Clone, count), y = count, fill = Clone)) +
+  ggplot(ENSMUS, aes(x = KRAS, y = count, fill = KRAS)) +
+  geom_point() +
+  geom_boxplot() +
+ # scale_fill_manual(values = clone_colors) +
+  scale_fill_manual(values = c("Resistant" = "darkred", "Sensitive" = "darkgreen")) +
+  theme_bw() +
+  theme(axis.text.x = element_text(size = 20, face = "bold", angle = 90),
+        axis.text.y = element_text(size = 20),
+        title = element_text(size = 20, face = "bold")) +
+  guides(
+    fill = "none") +
+  labs(x = "Clones",
+       y = "Normalized counts",
+       title = "Kras") # +
+  stat_compare_means(method = "wilcox.test", label = "p.signif", hide.ns = F, size = 12, vjust = 1, hjust = -1.5)
+
+ggsave("Plots/Counts_KRAS.png", counts, width = 10)
+
+```
+
+```{r results}
+# KRAS sensitivity
+res_RMC7 <- lfcShrink(dds, coef = "KRAS_Resistant_vs_Sensitive", type = "apeglm")
+res_RMC7 <- as.data.frame(res_RMC7) %>%
+  filter(baseMean >= 10)
+sig <- res_RMC7 %>%
+  filter(padj < 0.05,
+         log2FoldChange > 1.5 ) %>%
+  rownames()
+
+# growth
+res_growth <- lfcShrink(dds, coef = "Growth_Slowest_vs_Fastest", type = "apeglm")
+# ploidy
+res_ploidy <- lfcShrink(dds, coef = "Ploidy_Aneuploid_vs_Diploid", type = "apeglm" )
+# parental
+res_parental <- lfcShrink(dds, coef = "condition_Subclone_vs_Parental", type = "apeglm")
+res <- as.data.frame(res_parental)
+  # add gene symbols
+res$ensemble_gene_id <- rownames(res)
+
+gene_map <- mapIds(
+  org.Mm.eg.db,
+  keys = res$ensemble_gene_id,
+  keytype = "ENSEMBL",
+  column = "SYMBOL",
+  multiVals = "first"
+)
+res$gene_symbol <- gene_map
+
+# general results
+res <- results(dds)
+res_LRT <- as.data.frame(res)
+```
+
+```{r ehanced volcanoplot}
+p1 <- EnhancedVolcano(res_RMC7,
+                      lab = rownames(res_RMC7),
+                      x = 'log2FoldChange',
+                      y = 'padj', 
+                      #ylim = c(0,15),
+                      pCutoff = 0.05,
+                      FCcutoff = 1.5,
+                     # pointSize = c(ifelse(abs(res_ploidy$log2FoldChange)>1.5, 2, 1)),
+                      labSize = 4.0, 
+                      title = "Most resistant vs sensitive subclones to RMC-6236",
+                      subtitle = "Differential expression",
+                      col=c('grey', 'black', 'black', 'red3'),
+                      colAlpha = 1, 
+                      legendLabels=c('Not sig.','Log (base 2) FC','p-value','p-value & Log (base 2) FC'),
+                     max.overlaps = 50,
+                     drawConnectors = TRUE,
+                      widthConnectors = 0.75, 
+                      boxedLabels = TRUE) + 
+  ggplot2::coord_cartesian(xlim=c(-6, 6)) 
+  #ggplot2::scale_x_continuous(breaks=seq(-6,6, 1))
+
+p1
+ggsave("Plots/Volcano_KRAS4.png", p1, height = 8)
+```
+
+```{r volcanoplot}
+# self made volcanoplot
+res_RMC7 <- res_RMC7 %>%
+  as.data.frame() %>%
+  mutate("Expression" = ifelse(
+    log2FoldChange > 1.5 & padj < 0.05,
+    "Upregulated in most resistant clones",
+    ifelse(
+      log2FoldChange < -1.5 & padj < 0.05,
+      "Upregulated in most sensitive clones",
+      "Not sig"
+    )
+  )) %>%
+  filter( baseMean >= 10)
+
+labeled <- res_RMC7 %>%
+  filter(log2FoldChange > 2 | log2FoldChange < -2 | geneid %in% c("Pdgfrb", "Col11a1", "Eif3d"),
+         padj < 0.05)
+
+volcano <- ggplot(res_RMC7,
+                  aes(log2FoldChange, -log10(padj), colour = Expression)) +
+  annotate("rect",
+           xmin = -Inf, xmax = -1.5,
+           ymin = -log10(0.05), ymax = Inf,
+           fill = "darkgreen", alpha = 0.15) +
+  annotate("rect",
+           xmin = 1.5, xmax = Inf,
+           ymin = -log10(0.05), ymax = Inf,
+           fill = "darkred", alpha = 0.15) +
+scale_color_manual(values = c("Not sig" = "grey", "Upregulated in most sensitive clones" = "darkgreen", "Upregulated in most resistant clones" = "darkred")) +
+  geom_point(size = 2) +
+  geom_text_repel(data = labeled,
+                  aes(label = rownames(labeled)),
+                  size = 4.5, color = "black", max.overlaps = 100) +
+  geom_vline(xintercept = c(-1.5, 1.5),
+             col = "black", alpha = 0.7, linetype = "dashed") +
+  geom_hline(yintercept = -log10(0.05),
+             col = "black", alpha = 0.7, linetype = "dashed") +
+  annotate("text",
+         x = -3.7, y = 50,
+         label = "Upregulated
+         in the most sensitive clones",
+         color = "darkgreen", fontface = "bold", size = 5) +
+annotate("text",
+         x = 3.2, y = 50,
+         label = "Upregulated
+         in the most resistant clones",
+         color = "darkred", fontface = "bold", size = 5) +
+  theme_bw() +
+  theme(legend.position = "none",
+        axis.text = element_text(size = 14),
+        axis.title = element_text(size = 16)) +
+  coord_cartesian(xlim = c(-5, 5))
+ 
+ggsave("Plots/Volcano_RMC7.png", volcano, width = 9, height = 7)
+```
+
+```{r}
+# in case you want to use replicates in heatmap (for RMC-6236 sensitivity)
+rep_mat <- as.data.frame(expr_mat)
+colnames(rep_mat) <- coldata$Clone_Rep
+rep_mat <- t(scale(t(as.matrix(rep_mat))))
+```
+
+
+```{r complex heatmap}
+# Z-scores of VST-normalized counts
+vst_z_mat <- t(scale(t(as.matrix(collapsed_vsd))))
+
+# top significant genes
+res <- res[order(res$padj),]
+
+# select genes
+  # top DEG
+hm <- vst_z_mat[which(rownames(vst_z_mat) %in% rownames(res) [1:250]),]
+hm <- rep_mat[which(rownames(rep_mat) %in% rownames(res) [1:250]),]
+  # specific genes/hallmark
+hm <- vst_z_mat[rownames(vst_z_mat) %in% c(KRAS_down),]
+
+# create annotations 
+annot_col <- coldata[, c("Clone", "KRAS")]
+annot_col <- annot_col[!duplicated(annot_col$Clone), ]   # keep 1 row per clone
+rownames(annot_col) <- annot_col$Clone
+annot_col <- annot_col[colnames(hm), , drop = FALSE]
+
+  # add RMC auc info <- use mean_auc of KRAS inhibitors script
+mean_auc$cell_line <- paste0("c", mean_auc$cell_line)
+annot_col <- annot_col %>%
+  left_join(mean_auc[mean_auc$agent == "RMC-7977",], join_by(Clone == cell_line))
+
+# reorder annotation to match heatmap columns
+# make sure types are correct
+annot_col$Ploidy <- factor(annot_col$Ploidy)
+annot_col$KRAS <- factor(annot_col$KRAS)
+annot_col$meanAUC <- as.numeric(as.character(annot_col$mAUC))
+annot_col$Growth <- factor(annot_col$Growth)
+annot_col$condition <- factor(annot_col$condition)
+annot_col$Clone <- factor(annot_col$Clone)
+annot_col <- na.omit(annot_col)
+
+# named vector for discrete annotation
+ploidy_cols <- c(Diploid = "#5D8FC9", Aneuploid = "#E69D70", Mixed = "#F2D34B")
+KRAS_cols <- c(Resistant = "darkred", Sensitive = "darkgreen")
+growth_cols <- c(Fastest = "#009E73", Slowest = "#E69D70")
+auc_col_fun <- colorRamp2(
+  c(
+    min(annot_col$meanAUC, na.rm = TRUE),
+    median(annot_col$meanAUC, na.rm = T),
+    max(annot_col$meanAUC, na.rm = TRUE)
+  ),
+  c(
+    "darkgreen",  # blue
+    "white",
+    "darkred"   # red
+  )
+)
+
+# top annotation options
+ha <- HeatmapAnnotation(
+  `RMC-7977 sensitivity` = annot_col$mAUC,
+  which = "column",
+  annotation_name_side = "left",
+  col = list(`RMC-7977 sensitivity` = auc_col_fun),
+  annotation_legend_param = list(
+    title_gp = gpar(fontsize = 14, fontface = "bold"),
+    labels_gp = gpar(fontsize = 12),
+    annotation_name_gp = gpar(fontsize = 13)
+  )
+)
+
+ha <- HeatmapAnnotation(
+  Ploidy = annot_col$Ploidy,
+  col = list(Ploidy = ploidy_cols)
+)
+
+rownames(annot_col) <- annot_col$Clone
+
+# reorder annotation to match heatmap columns
+annot_col <- annot_col[colnames(hm), , drop = FALSE]
+
+# label top 5 variable genes
+gene_var <- apply(hm, 1, var)  
+top5_genes <- names(sort(gene_var, decreasing = TRUE))[1:5]
+row_labels <- ifelse(rownames(hm) %in% top_genes, rownames(hm), "")
+
+# draw heatmap
+png("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/RNA-seq/Heatmap_RNA_clones.png", width = 800, height = 700)
+draw(
+  Heatmap(
+    hm,
+    show_row_dend = FALSE,
+    show_column_dend = TRUE,
+    cluster_columns = TRUE,
+    cluster_rows = TRUE,
+   # top_annotation = ha,
+    show_column_names = TRUE,
+    #show_row_names = T,  # enable row names
+    row_names_gp = gpar(fontsize = 12),  # all row names
+    row_names_side = "left",
+    #row_labels = row_labels,               # only top5 will show
+    column_names_gp = gpar(fontsize = 14),
+    heatmap_legend_param = list(
+      title = "Gene Z-scores",
+      title_gp = gpar(fontsize = 12, fontface = "bold"),
+      labels_gp = gpar(fontsize = 12),
+      grid_height = unit(5, "mm"),
+      grid_width = unit(8, "mm"),
+      legend_direction = "horizontal",
+      legend_width = unit(10, "line")
+    )
+  ),
+  heatmap_legend_side = "bottom",
+  annotation_legend_side = "left"
+)
+dev.off()
+```
+
+
+
+```{r}
+# gene lists that can be used:
+# MYC genes top 10
+myc_targets_v1_mouse <- c(
+  "Cdc20", "Ccna2", "Cdk4", "Mcm2", "Mcm5",
+  "Pcna", "Kpna2", "Ldha", "Hnrnpa1", "Rad23b"
+)
+
+  # specific genes
+KRAS_up <- genes <- c(
+"Traf1","Ccser2","F2rl1","Cpe","Epb41l3","Reln","Scg3","Pigr","Hsd11b1","Mafb",
+"Tnnt2","Fgf9","Evi5","Peg3","Lcp1","Akt2","Satb1","Nin","Cfb","Nrp1",
+"Nap1l2","Ctss","Ereg","Sema3b","Adam8","Aldh1a2","Emp1","Laptm5","Sparcl1","Prkg2",
+"Rgs16","St6gal1","Snap91","Slpi","Tfpi","Ptprr","Cxcr4","Cmklr1","Adam17","Etv5",
+"C3ar1","Bpgm","Kif5c","Gypc","Rbm4","Tnfaip3","Birc3","Usp12","Cidea","Kcnn4",
+"Mpzl2","Tspan7","Tnfrsf1b","G0s2","Map7","Ccl20","Strn","Gfpt2","Csf2","Csf2ra",
+"Ly96","Klf4","Ikzf1","Spry2","Gadd45g","Nr0b2","Psmb8","Map3k1","Map4k1","Anxa10",
+"Plek2","Cxcl10","Nr1h4","Rabgap1l","Pcsk1n","Cbx8","Ero1a","Ammecr1","Ptbp2","Aldh1a3",
+"Retn","Ppbp","Angptl4","Zfp277","Plvap","Il1rl2","Tmem176a","Gng11","Tspan13","Prelid3b",
+"Atg10","Tspan1","Cab39l","Mmd","Dusp6","Vwa5a","Zfp639","Tmem100","Ptcd2","Tmem176b",
+"Dnmbp","Adamdec1","Cdadc1","Ush1c","Tmem158","Clec4a3","Dcbld2","Crot","F13a1","Wdr33",
+"Sdccag8","Il33","Adgra2","Avl9","Lat2","Gucy1a1","Ppp1r15a","Gprc5b","Pdcd1lg2","Hdac9",
+"Akap12","Gpnmb","Glrx","Ano1","Mtmr10","Trib2","Fbxo4","Dock2","Tlr8","Cbr4",
+"Hkdc1","Mall","Btbd3","Spon1","Yrdc","Trib1","Itgbl1","H2bc3","Adgrl4","Ank",
+"Tor1aip2","Ace","Apod","Arg1","Bmp2","Car2","Cbl","Ccnd2","Cd37","Cfh",
+"Galnt3","Eng","Ets1","Fcer1g","Flt4","Fuca1","Gabra3","Hbegf","Hoxd11","Irf8",
+"Id2","Igf2","Igfbp3","Il10ra","Il1b","Il2rg","Il7r","Inhba","Itga2","Itgb2",
+"Jup","Lif","Mmp10","Mmp11","Mmp9","Ngf","Mycn","Pcp4","Pecam1","Abcb1a",
+"Plat","Plau","Plaur","Prrx1","Ptgs2","Rbp4","Scn1b","Scg5","Snap25","Sox9",
+"Spp1","Tph1","Wnt7a","Etv1","Etv4","Btc","Ephb2","Prdm1"
+)
+
+
+# EMT genes
+EMT_genes <- c("Serpine2","Sntb1","Mmp14","Tnc","Fstl1","Vcan","Il15","Scg2","Ecm1","Vegfa","Cxcl12","Dst","Tgfbr3","Ptx3","Pcolce","Spock1","Adam12","Tagln","Loxl1","Cdh6","Pvr","Gadd45b","Gadd45a","Rhob","Rgs4","Fzd8","Tfpi2","Vegfc","Oxtr","Dab2","Lum","Col16a1","Tnfrsf11b","Fap","Matn2","Snai2","Cxcl5","Calu","Capg","Emp3","Nnmt","Gpc1","Tnfaip3","Nid2","Mcm7","Slit3","Slit2","Matn3","Fmod","Edil3","Dkk1","Qsox1","Copa","Cxcl15","Crlf1","Grem1","Fbln5","Sgcb","Sgcg","Sgcd","Plod2","Plod3","Foxc2","Sdc1","Sdc4","Dpysl3","Tnfrsf12a","Pdlim4","Mfap5","Col5a3","P3h1","Cadm1","Fstl3","Efemp2","Cap2","Gpx7","Cthrc1","Basp1","Glipr1","Lrrc15","Pcolce2","Colgalt1","Postn","Htra1","Pmepa1","Myl9","Slc6a8","Magee1","Wipf1","Fermt2","Abi3bp","Ntm","Tpm4","Ecm2","Anpep","Gm21451","Acta2","Aplp1","Areg","Bdnf","Bgn","Bmp1","Cald1","Serpinh1","Cd44","Cdh2","Col11a1","Col12a1","Col3a1","Col4a1","Col4a2","Col5a1","Col5a2","Col6a2","Col6a3","Col7a1","Col8a2","Col1a1","Col1a2","Comp","Ccn1","Sfrp4","Sfrp1","Mylk","Dcn","Eln","Eno2","Fas","Fbln1","Fbln2","Fbn1","Fbn2","Fgf2","Ccn2","Flna","Fn1","Fuca1","Gas1","Gja1","Id2","Igfbp2","Igfbp3","Igfbp4","Il6","Inhba","Itga2","Itga5","Itgav","Itgb1","Itgb3","Itgb5","Jun","Lgals1","Lox","Lrp1","Mest","Mgp","Mmp2","Mmp3","Msx1","Notch2","Pdgfrb","Pfn2","Serpine1","Plaur","Pmp22","Prrx1","Ppib","Pthlh","Sat1","Sparc","Spp1","Tgfb1","Tgm2","Thbs1","Thbs2","Thy1","Timp1","Timp3","Tpm1","Tpm2","Vcam1","Vim","Wnt5a","Cdh11","Nt5e","Gem","Lama1","Plod1","Lama3","Lama2","Lamc2","Lamc1","Tgfbi")
+
+# KRAS DOWN <- does not work properly
+KRAS_down <- c("Cd80","Gpr3","Krt13","Zbtb16","Atp6v1b1","Ptprj","Ambn","Tfap2b","Hsd11b2","Pdcd1","Sstr4","Skil","Mthfr","Cdh16","Bmpr1b","Gdnf","Arpp21","Ifng","Scn10a","Ccna1","Slc12a3","Btg2","Arhgdig","Prop1","Lfng","Ybx2","Tcl1","Gamt","Synpo","Ccr8","Shox2","Tcf7l1","Dtnb","Cacng1","Myo15a","Alox12b","Snn","Tff2","Kcnq2","Sptbn2","Lgals7","Pkp1","Bard1","Msh5","Sprr3","Slc16a7","Gp1ba","Kcnmb1","P2rx6","Irs4","Sgk1","Pdk2","Klk8","Edar","Tenm2","Slc30a3","Insl5","Klk7","Abcb11","Nr4a2","Nr6a1","Itgb1bp2","Rgs11","Prkn","Stag3","Celsr2","Cldn8","Mefv","Nphs1","Cacna1f","Magix","Sphk2","Sncb","Myot","Slc6a14","Abcg4","Kcne2","Chst2","Brdt","Nrip2","Plag1","Ypel1","Smpx","Slc25a23","Fgf22","Gp2","Coq8a","Ribc2","Gtf3c5","Gprc5c","Slc29a3","Zc2hc1c","Lypd3","Vps50","Capn9","Efhd1","Cdkal1","Tent5c","Fggy","Mfsd6","Slc38a3","Cpb1","P2ry4","Cyp39a1","Copz2","Zfp112","Rsad2","Calm4","Fgf16","Kcnn1","Tex15","Entpd7","Wnt16","Pcdhb1","Dlk2","Cldn16","Slc5a5","Calcb","Ngb","Asb7","Myh7","Clstn3","Cd207","Ccdc106","Camk1d","Klhdc8a","Cpeb3","Sidt1","Tfcp2l1","Serpina10","Tas2r108","Kmt2d","Mast3","Macroh2a2","Thnsl2","Cpa2","Chrng","Actc1","Adra2c","Atp4a","Cd40lg","Ckm","Clps","Col2a1","Cyp11b2","Gpr19","Selenop","Slc6a3","Dcc","Edn1","Edn2","Egf","Fgfr3","Fshb","Grid2","Ifi44l","Hc","Htr1b","Htr1d","Idua","Igfbp2","Il12b","Il5","Itih3","Kcnd1","Krt15","Krt1","Krt4","Krt5","Mx2","Nos1","Ntf3","Oxt","Pax3","Pax4","Pde6b","Serpinb2","Pnmt","Prodh","Ptgfr","Sox10","Hnf1a","Tgfb2","Tgm1","Tg","Thrb","Tlx1","Tnni3","Tshb","Scgb1a1","Cntfr","Epha5","Ryr1","Ryr2")
+
+basal_genes <- c(
+  "Krt5","Krt14","Krt15","Krt17",
+  "Trp63","Sox2",
+  "Cdh3","Itga6","Lamc2",
+  "Vim","Fn1","Lgals3",
+  "S100a10","S100a11",
+  "Tgfb1","Tgfb2",
+  "Itgb4","Epcam",
+  "Cav1","Cav2",
+  "Mmp14","Mmp2",
+  "Col1a1","Col1a2",
+  "Lox","Loxl1"
+)
+
+classical_genes <- c(
+  "Gata6","Hnf1a","Hnf4a",
+  "Krt8","Krt18","Krt19",
+  "Epcam","Muc1",
+  "Sox9","Klf5",
+  "Foxa1","Foxa2",
+  "Cftr","Krt7",
+  "Tacstd2","Aqp1",
+  "Pdx1",
+  "Tjp1","Ocln"
+)
+gene_cluster <- ifelse(rownames(hm) %in% basal_genes, "Basal",
+                       ifelse(rownames(hm) %in% classical_genes, "Classical", NA))
+
+TGFb <- c(
+  "Ppp1ca","Nog","Cdkn1c","Fnta","Skil","Xiap","Ifngr2","Hdac1","Slc20a1","Smad1",
+  "Bmpr2","Rhoa","Smad7","Klf10","Tgif1","Smad3","Hipk2","Cdk9","Smad6","Ncor2",
+  "Bmpr1a","Map3k7","Bcar3","Ube2d3","Smurf2","Rab31","Wwtr1","Smurf1","Ppp1r15a",
+  "Pmepa1","Trim33","Arid4b","Acvr1","Apc","Bmp2","Ctnnb1","Cdh1","Eng","Fkbp1a",
+  "Id1","Id2","Id3","Junb","Furin","Serpine1","Ski","Sptbn1","Tgfb1","Tgfbr1","Thbs1","Tjp1","Ltbp2","Ppm1a"
+)
+
+myc_v1 <-  c(
+  "Rack1","Tfdp1","Hnrnpd","Phb2","Srm","Mcm5","Mcm4","Hspe1","Cct4","Cct3",
+  "Cdk2","Snrpb2","Hnrnpa2b1","Hnrnpa1","Psma2","Rps2","Rad23b","Mcm2","Tra2b","Ppm1g",
+  "Npm1","Tomm70a","Eif3b","Srpk1","Vdac1","Vdac3","Cct7","Cct5","Cct2","Ube2e1",
+  "Kpnb1","Hnrnpc","Nop16","Rpl6","Ccna2","Erh","Cbx3","Eif4g2","Trim28","Impdh2",
+  "Clns1a","Pold2","Rps5","Hdac2","Nhp2","Dhx15","Hdgf","C1qbp","Abce1","Mrpl23",
+  "Smarcc1","Sf3b3","Mcm6","Mcm7","Ifrd1","Gspt1","Orc2","Ran","Vbp1","Ap3s1",
+  "Cdc45","Eif4h","Ruvbl2","Cstf2","Bub3","Pcbp1","Dut","Psmc4","Psma1","Psma6",
+  "Psmb3","Psmb2","Psma4","Psma7","Cops5","Cul1","Pabpc1","Rps3","G3bp1","Psmd7",
+  "Txnl4a","Slc25a3","Gnl3","Snrpa","Nap1l1","Hnrnpu","Ctps1","Uba2","Prdx4","Cdc20",
+  "Mad2l1","Ddx21","H2az1","Psmd8","Syncrip","Hnrnpr","Ncbp1","Psmd14","Rsl1d1","Cyc1",
+  "Exosc7","Serbp1","Ddx18","Mrps18b","Psmc6","Rps10","Rpl14","Nop56","Eif2s2","Snrpd3",
+  "Sf3a1","Pwp1","Ilf2","Snrpg","Ncbp2","Snrpa1","Prpf31","Hddc2","Cad","Hnrnpa3",
+  "Psmd1","Ndufab1","Nolc1","Ssbp1","Xpot","Tufm","Eif3j1","Dek","Srsf7","Rplp0",
+  "Eef1b2","Eif3d","Pole3","Kars1","Mrpl9","Stard7","Xpo1","Iars1","Rfc4","Rrp9",
+  "Etf1","Usp1","Pabpc4","Aimp2","Tardbp","Fam120a","Ptges3-ps","Gm10146","Gm10705","Gm9531",
+  "Gm4705","Acp1","Prdx3","Apex1","Canx","Cdk4","Cnbp","Cox5a","Ywhaq","Pa2g4",
+  "Ywhae","Lsm2","Eif2s1","Eif4a1","Eif4e","Fbl","Xrcc6","Glo1","Got2","Hprt1",
+  "Hspd1","Hsp90ab1","Ranbp1","Ldha","Myc","Nme1","Odc1","Pcna","Pgk1","Phb1",
+  "Ppia","Prps2","Eprs1","Rnps1","Rpl18","Rps6","Rrm1","Srsf1","Srsf2","Srsf3",
+  "Snrpd1","Snrpd2","Ssb","Tcp1","Psmd3","Tyms","Rpl22"
+)
+
+myc_v2 <- c("Plk4","Dusp2","Srm","Slc19a1","Mcm5","Mcm4","Hspe1","Mybbp1a","Npm1","Imp4","Nop16","Exosc5","Nop2","Tfb2m","Cbx3","Ung","Tbrg4","Hk2","Slc29a2","Gnl3","Map3k6","Bysl","Pes1","Rcl1","Nip7","Dctpp1","Farsa","Ddx18","Nop56","Mphosph10","Ndufaf4","Tmem97","Mrto4","Utp20","Nolc1","Prmt3","Wdr43","Ipo4","Las1l","Pus1","Rabepk","Noc4l","Grwd1","Wdr74","Rrp12","Ppan","Rrp9","Pprc1","Aimp2","Supv3l1","Cdk4","Tcof1","Pa2g4","Hspd1","Myc","Phb1","Plk1","Sord"
+)
+
+erk <- c(
+  "Egfr","Egfr","Shc1","Mapk1","Ngf","Ptprr","Myc","Egfr","Elk1","Grb2",
+  "Hras","Klk1b3","Map2k1","Rps6ka1","Sos1","Igf1r","Itgb1","Klk1b4",
+  "Pdgfra","Stat3","Mapk3","Ppp2ca","Gnas","Mknk1","Mknk2","Map2k2",
+  "Raf1","Ngfr","Rps6ka5"
+)
+
+TNFa <- genes <- c(
+"Mapk3","Traf1","Ccser2","F2rl1","Cpe","Epb41l3","Reln","Scg3","Pigr","Hsd11b1",
+"Mafb","Tnnt2","Fgf9","Evi5","Peg3","Lcp1","Akt2","Satb1","Nin","Cfb","Nrp1",
+"Nap1l2","Ctss","Ereg","Sema3b","Adam8","Aldh1a2","Emp1","Laptm5","Sparcl1",
+"Prkg2","Rgs16","St6gal1","Snap91","Slpi","Tfpi","Ptprr","Cxcr4","Cmklr1",
+"Adam17","Etv5","C3ar1","Bpgm","Kif5c","Gypc","Rbm4","Tnfaip3","Birc3","Usp12",
+"Cidea","Kcnn4","Mpzl2","Tspan7","Tnfrsf1b","G0s2","Map7","Ccl20","Strn","Gfpt2",
+"Csf2","Csf2ra","Ly96","Klf4","Ikzf1","Spry2","Gadd45g","Nr0b2","Psmb8","Map3k1",
+"Map4k1","Anxa10","Plek2","Cxcl10","Nr1h4","Rabgap1l","Pcsk1n","Cbx8","Ero1a",
+"Ammecr1","Ptbp2","Aldh1a3","Retn","Ppbp","Angptl4","Zfp277","Plvap","Il1rl2",
+"Tmem176a","Gng11","Tspan13","Prelid3b","Atg10","Tspan1","Cab39l","Mmd","Dusp6",
+"Vwa5a","Zfp639","Tmem100","Ptcd2","Tmem176b","Dnmbp","Adamdec1","Cdadc1","Ush1c",
+"Tmem158","Clec4a3","Dcbld2","Crot","F13a1","Wdr33","Sdccag8","Il33","Adgra2",
+"Avl9","Lat2","Gucy1a1","Ppp1r15a","Gprc5b","Pdcd1lg2","Hdac9","Akap12","Gpnmb",
+"Glrx","Ano1","Mtmr10","Trib2","Fbxo4","Dock2","Tlr8","Cbr4","Hkdc1","Mall",
+"Btbd3","Spon1","Yrdc","Trib1","Itgbl1","H2bc3","Adgrl4","Ank","Tor1aip2","Ace",
+"Apod","Arg1","Bmp2","Car2","Cbl","Ccnd2","Cd37","Cfh","Galnt3","Eng","Ets1",
+"Fcer1g","Flt4","Fuca1","Gabra3","Hbegf","Hoxd11","Irf8","Id2","Igf2","Igfbp3",
+"Il10ra","Il1b","Il2rg","Il7r","Inhba","Itga2","Itgb2","Jup","Lif","Mmp10",
+"Mmp11","Mmp9","Ngf","Mycn","Pcp4","Pecam1","Abcb1a","Plat","Plau","Plaur",
+"Prrx1","Ptgs2","Rbp4","Scn1b","Scg5","Snap25","Sox9","Spp1","Tph1","Wnt7a",
+"Etv1","Etv4","Btc","Ephb2","Prdm1"
+)
+
+
+e2f <- c("Plk4","Mybl2","Lig1","Msh2","Tubg1","Mcm3","Mlh1","Hnrnpd","H2ax","Dck","Wee1","Tcf19","Mcm5","Cdc25a","Mcm4","Pms2","Brca1","Cdkn1a","Cdkn1b","Hmmr","Cdkn2a","Prkdc","Mxd3","Cit","Mcm2","Cdkn2c","Tra2b","Mki67","Hells","Tmpo","Melk","Aurkb","Lyar","Tubb5","Ssrp1","Ezh2","Rad21","Kif4","Slbp","Kif22","Rad50","Brca2","Ung","Cbx5","Ctcf","Jpt1","Pold2","Hmgb3","Rad51ap1","Cenpe","Psmc3ip","Stag1","Suv39h1","Mre11a","Pnn","Tbrg4","Rbbp7","Cdca8","Brms1l","Pole","Chek1","Birc5","Hus1","Mcm6","Mcm7","Cdca3","Rad1","Gspt1","Timeless","Orc2","Bard1","Ran","Bub1b","Mthfd2","Smc3","Rpa2","Cse1l","Ilf3","Tacc3","Rfc2","Smc1a","Dut","Racgap1","Zw10","Nbn","Pttg1","Chek2","Nasp","Nap1l1","Ppm1d","Ctps1","Prdx4","Cdc20","Mad2l1","H2az1","Cks1b","Donson","Syncrip","Cks2","Asf1a","Dctpp1","Spc25","Anp32e","Cenpm","Ubr7","Asf1b","Pole4","Paics","Nop56","Ube2t","Smc6","Spc24","Luc7l3","Pold3","Nudt21","Rpa3","Rpa1","Ddx39a","Ncapd2","Rfc3","Gins1","Exosc8","Trip13","Rnaseh2a","Smc4","Atad2","Nolc1","Pan2","Ing3","Dscc1","Cdkn3","Kif2c","Wdr90","Pop7","Tipin","E2f8","Depdc1a","Lsm8","Gins4","Ube2s","Gins3","Dek","Diaph3","Spag5","Cnot9","Orc6","Lbr","Ppp1r8","Pds5b","Nup205","Ccp110","Psip1","Nup107","Xpo1","Espl1","Rad51c","Ipo7","Dclre1b","Phf5a","Dlgap5","Usp1","Nup153","Kif18b","Mms22l","Ak2","Ccnb2","Ccne1","Cdk1","Cdk4","Aurka","Pa2g4","Dnmt1","Eed","Eif2s1","Xrcc6","Hmgb2","Hmga1b","Ranbp1","Stmn1","Lmnb1","Myc","Nme1","Pcna","Plk1","Pold1","Prim2","Prps1","Rfc1","Rrm2","Srsf1","Srsf2","Shmt1","Snrpb","Tk1","Top2a","Tfrc","Trp53","Pola2","Cdc25b")
+```
+

@@ -1,0 +1,637 @@
+---
+title: "Clonal outgrowth"
+author: "Lotta"
+date: "2026-01-22"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(tidyverse)
+
+setwd("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Experiments/Drugtest Clonal Outgrowth/") 
+```
+
+```{r data}
+# load data
+outgrowth.df <- read.csv("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Experiments/Drugtest Clonal Outgrowth/barcodes_output_for_lotta.csv")
+
+# prepare dataframe
+outgrowth.df <- outgrowth.df %>%
+  dplyr::select(c(1, 4:43)) 
+colnames(outgrowth.df) <- c("sample", paste0("c", 1:40))
+outgrowth <- outgrowth.df %>%
+  mutate(Treatment = str_split_fixed(sample, "_", 3)[,2] %>% as.numeric()) %>%
+  mutate(Day = str_extract(sample, "DAY\\d+") %>% str_remove("DAY") %>% as.numeric()) %>%
+  dplyr::select(c(2:43)) %>%
+  relocate(Treatment, Day)
+
+# create day 0 for each
+baseline <- outgrowth.df %>%
+  dplyr::filter(sample == "16992_DAY0") %>%
+  dplyr::select(-sample)
+treatments <- outgrowth %>%
+  distinct(Treatment)
+baseline_expanded <- treatments %>%
+  mutate(Day = 0) %>%
+  bind_cols(baseline[rep(1, nrow(treatments)), ])
+outgrowth <- bind_rows(outgrowth, baseline_expanded)
+outgrowth <- outgrowth %>%
+  dplyr::filter(!is.na(Treatment))
+```
+
+```{r analysis}
+# pivot longer
+df_long <- outgrowth %>%
+  pivot_longer(
+    cols = starts_with("c"),       # columns c1 to c40
+    names_to = "Clone",            # new column for clone name
+    values_to = "Reads"            # new column for counts
+  ) %>%
+  group_by(Treatment, Day) %>%   # group by sample/time
+  mutate(RelativeAbundance = Reads / sum(Reads)) %>%
+  ungroup() %>%
+  mutate(Treatment_name = case_when(
+    Treatment == 1  ~ "DMSO",
+    Treatment == 2  ~ "Gemcitabine (0.028 μM)",
+    Treatment == 3  ~ "Gemcitabine (0.0028 μM)",
+    Treatment == 4  ~ "RMC-6236 (0.398 μM)",
+    Treatment == 5  ~ "RMC-6236 (0.0398 μM)",
+    Treatment == 6  ~ "Elesclomol (0.06 μM)",
+    Treatment == 7  ~ "Elesclomol (0.006 μM)",
+    Treatment == 8  ~ "Paclitaxel (0.08 μM)",
+    Treatment == 9  ~ "Paclitaxel (0.008 μM)",
+    Treatment == 10 ~ "Dinaciclib (0.10 μM)",
+    Treatment == 11 ~ "Dinaciclib (0.01 μM)",
+    Treatment == 12 ~ "BAY-876 (0.59 μM)",
+    Treatment == 13 ~ "BAY-876 (0.059 μM)",
+    Treatment == 14 ~ "RSL3 (0.42 μM)",
+    Treatment == 15 ~ "RSL3 (0.042 μM)",
+    TRUE ~ NA_character_
+  )) %>%
+  dplyr::filter(!is.na(Treatment)) %>%
+  arrange(Treatment) %>%
+  mutate(
+    Treatment_name = factor(Treatment_name, levels = unique(Treatment_name))
+  )
+
+# without conc
+df_long <- outgrowth %>%
+  pivot_longer(
+    cols = starts_with("c"),       # columns c1 to c40
+    names_to = "Clone",            # new column for clone name
+    values_to = "Reads"            # new column for counts
+  ) %>%
+  group_by(Treatment, Day) %>%   # group by sample/time
+  mutate(RelativeAbundance = Reads / sum(Reads)) %>%
+  ungroup() %>%
+  mutate(Treatment_name = case_when(
+    Treatment == 1  ~ "DMSO",
+    Treatment == 2  ~ "Gemcitabine",
+    Treatment == 3  ~ "Gemcitabine",
+    Treatment == 4  ~ "RMC-6236",
+    Treatment == 5  ~ "RMC-6236",
+    Treatment == 6  ~ "Elesclomol",
+    Treatment == 7  ~ "Elesclomol",
+    Treatment == 8  ~ "Paclitaxel",
+    Treatment == 9  ~ "Paclitaxel",
+    Treatment == 10 ~ "Dinaciclib",
+    Treatment == 11 ~ "Dinaciclib",
+    Treatment == 12 ~ "BAY-876",
+    Treatment == 13 ~ "BAY-876",
+    Treatment == 14 ~ "RSL3",
+    Treatment == 15 ~ "RSL3",
+    TRUE ~ NA_character_
+  )) %>%
+  dplyr::filter(!is.na(Treatment)) %>%
+  arrange(Treatment) %>%
+  mutate(
+    Treatment_name = factor(Treatment_name, levels = unique(Treatment_name))
+  )
+
+# higher conc
+df_highconc <- df_long %>%
+  dplyr::filter(Treatment %in% c("1", "2", "4", "6", "8", "10", "12"))
+
+# succeded treatments
+df_succ <- df_long %>%
+  dplyr::filter(Treatment %in% c( "1", "5", "6", "12"))
+
+# almost all died
+df_fail <- df_long %>%
+  filter(Treatment %in% c("1","2", "8", "10"))
+
+# low conc
+df_low <- df_long %>%
+  filter(Treatment %in% c("1", "3", "7", "9", "11", "13", "14", "15"))
+```
+
+```{r visualisation}
+  clone_colors <- c("#A6CEE3", "#1F78B4", "#B2DF8A", "#FDD0A2", "#FB9A99", "#E31A1C", "#FDBF6F", "#FF7F00", "#CAB2D6", "#6A3D9A", "#A41A1F", "#B15928", "#AAD3C7", "#FBFFB3", "#BEBADA","#1B9E77", "#FDB462", "#FB8072", "#80B1D3", "#B3DE69", "#FCCDE5", "#D9D9D9", "#BC80BD", "#CCEBC5", "#A7E9C0", "#FF99CC", "#66C2A5", "#FC8D62", "#8DA0CB", "#E78AC3", "#A6D854", "#FFD92F", "#E5C494", "#B3B3B3", "#D95F02", "#7570B3", "#E7298A", "#66A61E", "#E6AB02", "#A6761D")
+
+names(clone_colors) <- paste0("c", 1:40)
+
+
+p <- ggplot(df_low, aes(x = factor(Day), y = RelativeAbundance, fill = Clone)) +
+  geom_bar(stat = "identity", 
+           linewidth = 0.2,
+           color = "black") +
+  facet_wrap(~ Treatment_name, ncol = 4) +
+  ylab("Relative abundance") +
+  xlab("Day") +
+  scale_fill_manual(values = clone_colors) +  
+  theme_classic() +
+  theme(legend.key = element_blank(),
+    strip.background = element_rect(
+      fill = "black",
+      color = "black",
+      linewidth = 0.6
+    ),
+    strip.text = element_text(
+      color = "white",
+      face = "bold",
+      size = 18
+    ),
+    legend.title = element_text(size = 12),
+    legend.text = element_text(size = 11),
+    legend.key.height = unit(0.7, "cm"),
+    legend.key.width  = unit(0.6, "cm"),
+    legend.spacing.y  = unit(0.2, "cm"),
+    legend.spacing.x  = unit(0.1, "cm"),
+    legend.position = "right",
+    legend.background = element_rect(
+      fill = "white",
+      color = "black",
+      linewidth = 0.3
+    ),
+    axis.text = element_text(size = 16),
+    axis.title = element_text(size = 18)) +
+  guides(
+    fill = guide_legend(
+      ncol = 2,
+      byrow = TRUE,
+      override.aes = list(size = 2)
+    )
+  )
+p
+
+ggsave("Plots/ClonalOutGrowthAssay_low.png", p, width = 15)
+```
+
+```{r}
+df_ploidy <- df_highconc %>%
+  mutate(Ploidy = ifelse(
+    Clone %in% aneuploid_clones,
+    "Aneuploid",
+    ifelse(
+      Clone %in% mixed_clones,
+      "Mixed",
+      "Diploid"
+    )))
+
+p <- ggplot(df_ploidy, aes(x = factor(Day), y = RelativeAbundance, fill = clon)) +
+  geom_bar(
+    stat = "identity",
+    color = "black",      # black border
+    linewidth = 0.05       # thickness of the border (adjust if you want)
+  ) +
+  facet_wrap(~ Treatment_name) +
+  ylab("Relative abundance") +
+  xlab("Day") +
+  scale_fill_manual(values = clone_colors) +
+  theme_classic()
+p
+ggsave("ClonalOutGrowthAssay_Figure_failed.png", p)
+```
+
+
+```{r correlation with single clones + RMC-6236}
+# load in auc + DT
+dt_16992 <- read.delim("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/doublingtimes/GrowthCurve_DT.txt")
+
+dt_16992 <- dt_16992 %>%
+  mutate(CellLine = paste0("c", CellLine)) %>%
+  mutate(DoublingTime = as.numeric(gsub(",", ".", DoublingTime)))
+
+# make df
+RMC6236.df <- auc %>%
+  group_by(cell_line, agent) %>%
+  summarise(mAUC = mean(meanAUC)) %>%
+  dplyr::filter(agent == "RMC-6236") %>%
+  mutate(cell_line = paste0("c", cell_line)) %>%
+  left_join(df_long %>%
+              dplyr::filter(Treatment == "4"),
+            join_by(cell_line == Clone)) %>%
+  mutate(Day = paste0("Day ", Day))
+ # left_join(dt_16992, join_by(cell_line == CellLine)) %>%
+ # mutate(DoublingTime = as.numeric(DoublingTime))
+RMC6236.df$Day <- factor(RMC6236.df$Day, levels = c("Day 0", "Day 3", "Day 7", "Day 14", "Day 21"))
+
+# filtering
+RMC6236.df_filtered <- RMC6236.df %>%
+  dplyr::filter(RelativeAbundance > 0.01)
+RMC6236.df_filtered <- RMC6236.df_filtered %>%
+  dplyr::filter(cell_line != "c37",
+         RelativeAbundance > 0.01)
+RMC6236.df_filtered <- RMC6236.df %>%
+  filter(cell_line != "c23")
+
+
+# make correlation df
+corr_df <- RMC6236.df %>%
+  dplyr::filter(Day != "Day 0") %>%
+  group_by(Day) %>%
+  summarise(
+    corr_value = cor(RelativeAbundance, mAUC, use = "complete.obs")
+  ) %>%
+  mutate(
+    label = paste0("R = ", round(corr_value, 3))
+  )
+
+# plot
+RMC6cor <- ggplot(RMC6236.df[RMC6236.df$Day != "Day 0",], aes(x = mAUC, y = RelativeAbundance))  +
+  geom_point() +
+  facet_wrap(~Day) +
+  geom_text(
+    data = corr_df,
+    aes(label = label),
+    x = Inf, y = -Inf,
+    hjust = 1.1, vjust = -14,
+    size = 6,
+    inherit.aes = FALSE
+  ) +
+geom_smooth(method = "lm", formula = y ~ x, se = TRUE, color = "blue") +
+  theme_bw() +
+   theme(axis.text = element_text(size = 14),
+        axis.title = element_text(size = 18),
+        strip.background = element_rect(fill = "black", color = "black", linewidth = 0.6),
+        strip.text = element_text(colour = "white", face = "bold", size = 18)) +
+  labs(x = "Mean AUC individual clones",
+       y = "Relative abundance pooled clones")
+RMC6cor
+ggsave("RMC6236_cor_ind_pool_4.png", RMC6cor, width = 10)
+```
+
+
+```{r}
+# DMSO + DT
+# make df
+DMSO.df <- df_long %>%
+  dplyr::filter(Treatment == "1") %>%
+  left_join(dt_16992, join_by(Clone == CellLine)) 
+
+# dplyr::filtering
+DMSO.df <- DMSO.df %>%
+  dplyr::filter(RelativeAbundance > 0.01)
+
+# make correlation df
+corr_df <- DMSO.df %>%
+  dplyr::filter(Day != "0") %>%
+  group_by(Day) %>%
+  summarise(
+    corr_value = cor(RelativeAbundance, DoublingTime, use = "complete.obs")
+  ) %>%
+  mutate(
+    label = paste0("R = ", round(corr_value, 3))
+  )
+
+# plot
+ggplot(DMSO.df[DMSO.df$Day != 0,], aes(x = DoublingTime, y = RelativeAbundance))  +
+  geom_point() +
+  facet_wrap(~Day, scale = "free_y") +
+  geom_text(
+    data = corr_df,
+    aes(label = label),
+    x = Inf, y = -Inf,
+    hjust = 1.1, vjust = -1.1,
+    size = 6,
+    inherit.aes = FALSE
+  ) +
+  theme_bw() 
+```
+
+```{r}
+# other drugs AUC
+# make df
+drug.df <- auc %>%
+  mutate(cell_line = gsub("16992C", "c", cell_line)) %>%
+  dplyr::filter(agent == "BAY-876") %>%
+  left_join(df_long %>%
+              dplyr::filter(Treatment == "12"),
+            join_by(cell_line == Clone)) %>%
+  left_join(dt_16992, join_by(cell_line == CellLine)) %>%
+  mutate(DoublingTime = as.numeric(DoublingTime))
+
+# make correlation df
+corr_df <- drug.df %>%
+  dplyr::filter(Day != "0") %>%
+  group_by(Day) %>%
+  summarise(
+    corr_value = cor(RelativeAbundance, mAUC, use = "complete.obs")
+  ) %>%
+  mutate(
+    label = paste0("R = ", round(corr_value, 3))
+  )
+
+# plot
+ggplot(drug.df[drug.df$Day != 0,], aes(x = meanAUC, y = RelativeAbundance))  +
+  geom_point() +
+  facet_wrap(~Day, scale = "free_y") +
+  geom_text(
+    data = corr_df,
+    aes(label = label),
+    x = Inf, y = -Inf,
+    hjust = 1.1, vjust = -1.1,
+    size = 6,
+    inherit.aes = FALSE
+  ) +
+  theme_bw() 
+```
+
+```{r}
+# single conc.
+# transform mat
+mat_long <- mat %>%
+  as.data.frame() %>%
+  rownames_to_column(var = "Agent") %>%
+  pivot_longer(cols = c(2:21),
+               values_to = "Viability",
+               names_to = "CellLine") %>%
+  mutate(CellLine = gsub("C", "c", CellLine))
+
+# make df
+drug.df <- mat_long %>%
+  dplyr::filter(Agent == "BAY-876") %>%
+  left_join(df_long %>%
+              dplyr::filter(Treatment == "12"),
+            join_by(CellLine == Clone)) %>%
+  left_join(dt_16992, join_by(CellLine == CellLine)) %>%
+  mutate(DoublingTime = as.numeric(DoublingTime)) %>%
+  dplyr::filter(RelativeAbundance > 0.01)
+
+# make correlation df
+corr_df <- drug.df %>%
+  dplyr::filter(Day != "0") %>%
+  group_by(Day) %>%
+  summarise(
+    corr_value = cor(RelativeAbundance, Viability, use = "complete.obs")
+  ) %>%
+  mutate(
+    label = paste0("R = ", round(corr_value, 3))
+  )
+
+# plot
+ggplot(drug.df[drug.df$Day != 0,], aes(x = Viability, y = RelativeAbundance))  +
+  geom_point() +
+  facet_wrap(~Day, scale = "free_y") +
+  geom_text(
+    data = corr_df,
+    aes(label = label),
+    x = Inf, y = -Inf,
+    hjust = 1.1, vjust = -1.1,
+    size = 6,
+    inherit.aes = FALSE
+  ) +
+  theme_bw() 
+```
+
+```{r log foldchange}
+# pseudocount because 0 does not work for lfc
+pseudocount <- 1e-6
+
+# make df
+df_fc <- df_succ %>%
+  mutate(RelAb_pc = RelativeAbundance + pseudocount) %>%
+  dplyr::select(Clone, Treatment, Treatment_name, Day, RelAb_pc) %>%
+  left_join(
+    df_long %>%
+      dplyr::filter(Treatment == "1") %>%
+      mutate(DMSO_pc = RelativeAbundance + pseudocount) %>%
+      dplyr::select(Clone, Day, DMSO_pc),
+    by = c("Clone", "Day")
+  ) %>%
+  dplyr::filter(Treatment != "DMSO") %>%
+  mutate(
+    log2FC = log2(RelAb_pc / DMSO_pc)
+  ) %>%
+  mutate(Day = factor(Day, levels = sort(unique(Day)),
+                      labels = paste0("Day ", sort(unique(Day)))))
+
+p <- ggplot(df_fc %>% dplyr::filter(Day == "Day 21", Treatment %in% c("5", "6", "12")),
+       aes(x = Clone, y = log2FC, fill = Clone)) +
+  scale_fill_manual(values = clone_colors)+
+  geom_col(linewidth = 0.1,
+           color = "black") +
+  coord_flip() + 
+  facet_wrap(~Treatment_name, scale = "free_y") +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(),
+        legend.key = element_blank(),
+    strip.background = element_rect(
+      fill = "black",
+      color = "black",
+      linewidth = 0.6
+    ),
+    strip.text = element_text(
+      color = "white",
+      face = "bold",
+      size = 10
+    )) +
+  labs(y = "Log2FC compared to DMSO")
+p
+
+ggsave("Plots/LFC_DMSO21_succL.png", p, width = 8)
+```
+
+```{r point plot}
+# filter df + add ploidy
+df_filtered <- df_long %>%
+  dplyr::filter(Treatment %in% c("1", "4", "6", "12", "14")) %>%
+  mutate(Ploidy = ifelse(
+    Clone %in% aneuploid_clones,
+    "Aneuploid",
+    ifelse(
+      Clone %in% mixed_clones,
+      "Mixed",
+      "Diploid"
+    )
+  )) %>%
+  mutate(RelativeAbundance = RelativeAbundance + 1e-4)
+
+# plot
+ggplot(df_filtered, aes(
+  x = Day,
+  y = RelativeAbundance,
+  color = Clone,
+  group = Clone,
+  shape = Ploidy
+)) +
+   labs(
+    x = "Time (days)",
+    y = "Relative abundance"
+  ) +
+  geom_line(alpha = 0.6) +
+  geom_point(size = 1.5) +
+  facet_wrap(~ Treatment_name) +
+  scale_y_log10() +
+  theme_minimal() +
+  scale_color_manual(values = clone_colors) +
+   guides(
+    color = guide_legend(
+      ncol = 3,
+      byrow = TRUE,
+      override.aes = list(size = 2)
+    )
+  ) +
+  theme(
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 9),
+    legend.key.height = unit(0.5, "cm"),
+    legend.key.width  = unit(0.5, "cm"),
+    legend.spacing.y  = unit(0.2, "cm"),
+    legend.spacing.x  = unit(0.4, "cm"),
+    legend.position = c(0.83, 0.2),
+    legend.background = element_rect(
+      fill = "white",
+      color = "black",
+      linewidth = 0.4
+    ),
+    legend.key = element_blank(),
+    strip.background = element_rect(
+      fill = "black",
+      color = "black",
+      linewidth = 0.6
+    ),
+    strip.text = element_text(
+      color = "white",
+      face = "bold",
+      size = 10
+    )
+  )
+
+p
+#ggsave("Plots/ClonalOutgrowth_curves.png", p)
+```
+
+
+```{r}
+# create df
+df_timefc <- df_long %>%
+  dplyr::filter(Day %in% c(0, 21),
+         Treatment %in% c( "1", "2", "5", "6", "8", "10", "12", "14")) %>%
+  dplyr::select(Clone, Treatment, Day, RelativeAbundance, Treatment_name) %>%
+  tidyr::pivot_wider(
+    names_from = Day,
+    values_from = RelativeAbundance,
+    names_prefix = "day"
+  ) %>%
+mutate(
+    log2FC_day21_vs_day0 = log2((day21 + 1e-6) / (day0 + 1e-6)),
+    log2FC_day21_vs_day0 = pmax(log2FC_day21_vs_day0, -10) 
+  )
+
+# plot
+df_timefc_filt <- df_timefc %>%
+  filter(Treatment %in% c("1", "5", "6", "12"))
+p <- ggplot(df_timefc_filt,
+       aes(x = reorder(Clone, log2FC_day21_vs_day0),
+           y = log2FC_day21_vs_day0,
+           fill = Clone)) +
+           #color = Ploidy)) +
+  geom_col(linewidth = 0.2,
+           color = "black") +
+ # scale_color_manual(values = c("Diploid" = "black", "Aneuploid" = "red", "Mixed" = "green")) +
+  facet_wrap(~Treatment_name) +
+  scale_fill_manual(values = clone_colors) +
+  theme_minimal() +
+  ylab("log2FC (Day 21 vs Day 0)") +
+  xlab("Clones") +
+  theme(
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 9),
+    legend.key.height = unit(0.3, "cm"),
+    legend.key.width  = unit(0.5, "cm"),
+    legend.spacing.y  = unit(0.2, "cm"),
+    legend.spacing.x  = unit(0.4, "cm"),
+    legend.position = "none",
+    legend.background = element_rect(
+      fill = "white",
+      color = "black",
+      linewidth = 0.4
+    ),
+    legend.key = element_blank(),
+    strip.background = element_rect(
+      fill = "black",
+      color = "black",
+      linewidth = 0.6
+    ),
+    strip.text = element_text(
+      color = "white",
+      face = "bold",
+      size = 10
+    ),
+    axis.text.x = element_blank()
+  )# +
+  guides(
+    fill = guide_legend(
+      ncol = 3,
+      byrow = TRUE,
+      override.aes = list(size = 2)
+    )
+  )
+p
+ggsave("Plots/LFCClones_D21vs0.png", p, height = 6)
+```
+
+```{r}
+# heatmap 
+hm <- df_long %>%
+  filter(Day == "21", Treatment_name != "RSL3") %>%
+  dplyr::select(Clone, Treatment_name, RelativeAbundance) %>%
+  pivot_wider(values_from = RelativeAbundance, names_from = Clone, values_fn = sum, values_fill = 0) %>%
+  column_to_rownames("Treatment_name") %>%
+  as.matrix()
+
+#hm <- t(scale(t(hm)))
+
+hm_row_scaled <- t(apply(hm, 1, function(x) {
+  if (all(is.na(x))) return(x)
+  (x - min(x, na.rm=TRUE)) /
+    (max(x, na.rm=TRUE) - min(x, na.rm=TRUE))
+}))
+hm_row_scaled <- as.matrix(hm_row_scaled)
+pal <- colorRampPalette(brewer.pal(9,"YlGnBu"))(100)
+
+Heatmap(
+  hm_row_scaled,
+  name = "Row-scaled",
+  col = colorRamp2(seq(0,1,length.out=100), pal),
+  cluster_rows = FALSE,
+  cluster_columns = TRUE
+)
+
+Heatmap(
+  hm_row_scaled,
+  name = "Rel. Abundance",
+  col = colorRamp2(
+    c(min(hm, na.rm=TRUE),
+      median(hm, na.rm=TRUE),
+      max(hm, na.rm=TRUE)),
+    c("white", "skyblue", "navy")
+  ),
+  cluster_rows = F,
+  cluster_columns = TRUE,
+  show_row_names = TRUE,
+  show_column_names = T,
+  heatmap_legend_param = list(
+    title = "Scaled relative abundance"
+  )
+)
+
+pheatmap(hm)
+        
+```
+

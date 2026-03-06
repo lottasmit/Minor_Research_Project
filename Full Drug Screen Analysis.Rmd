@@ -1,0 +1,593 @@
+---
+title: "Full Drug Screen Analysis"
+author: "Lotta"
+date: "2025-10-16"
+output: html_document
+---
+```{r}
+# load packages
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(GRmetrics)
+library(pheatmap)
+library(ggrepel)
+```
+
+
+```{r}
+# change working directory (use in console)
+workdir <- ("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Drugs screen/Full Drugscreens/")
+setwd(workdir)
+
+# load in m:
+m_fulldrugscreen <- read.csv("m_fulldrugscreen.csv")
+```
+
+```{r combine clones}
+# use NEWLYUPDATED-ScriptRobot_GRmetrics first to generate drc_output for all clones by combining m
+m_C17 <- m
+m_C9 <- m
+
+m_C6 <- m
+m_C16 <- m
+View(m) # will show all cell counts for all clones
+m_fulldrugscreen <- rbind(m_C17, m_C9, m_C16, m_C6)
+
+# save m file
+write.csv(m_fulldrugscreen, file = "m_fulldrugscreen.csv", row.names = FALSE)
+
+# open m file
+m_fulldrugscreen <- read.csv("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Drugs screen/Full Drugscreens/m_fulldrugscreen.csv")
+
+# load dt
+dt_691617 <- read.table("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Drugs screen/Full Drugscreens/DoublingTimes_Fullscreens.txt", header = T)
+m_fulldrugscreen <- m_fulldrugscreen %>%
+  left_join(dt_691617, join_by(CellLine))
+m_fulldrugscreen$division_time <- m_fulldrugscreen$DoublingTime
+m_fulldrugscreen$DoublingTime <- NULL
+```
+
+```{r}
+# analysing single drugs
+#plot_dir <- file.path(getwd(), "plots")
+plot_dir <- file.path(getwd(), "plots")
+
+if (!dir.exists(plot_dir)) dir.create(plot_dir)
+
+# Loop through each drug in the dataset
+for (drug in unique(m_fulldrugscreen$agent)) {
+  message("Processing: ", drug)
+  
+  # Subset data for the current drug
+  m_testdrug <- subset(m_fulldrugscreen, agent == drug)
+  
+  # Run GRfit for this drug
+  drc_output <- GRfit(
+  inputData = m_testdrug,
+  groupingVariables = c("CellLine", "agent", "time"),  # removed "Replicate"
+  case = "C")
+  
+  # Generate dose–response plot (two lines = two clones)
+  p <- GRdrawDRC(
+  drc_output,
+  min = 10^(-3),
+  max = 10,
+  plotly = FALSE,
+  metric = "rel_cell") +
+    ggtitle(drug) +
+    theme_minimal(base_size = 12)
+ 
+  # Save the plot
+  plot_file <- file.path(plot_dir, paste0(gsub("[^A-Za-z0-9]", "_", drug), ".png"))
+  ggsave(plot_file, p, width = 6, height = 4, dpi = 300)
+}
+
+
+message("✅ All plots saved in: ", plot_dir)
+
+```
+
+```{r}
+# curves for specific drugs
+m_full_eles <- m_fulldrugscreen %>%
+  filter(agent == "Elesclomol")
+
+drc_output = GRfit(inputData = m_full_eles, groupingVariables = 
+                  c('CellLine','agent', 'time'), case = "C")
+ GRdrawDRC(
+    drc_output,
+    min = 10^(-3),
+    max = 10,
+    plotly = FALSE,
+    ) +
+   labs(title =  "Elesclomol") +
+    theme_minimal(base_size = 12)
+
+```
+
+
+```{r create AUC dataframe}
+# read all the files with the sensitivity data
+file.pattern='*allParam_part1*'
+files <- list.files(path = ".", pattern = file.pattern, recursive = TRUE, full.names = TRUE)
+x <- lapply(files, read.csv, sep="\t", header=TRUE)
+
+# make the giant table
+y<-do.call(rbind, x)
+auc<-y[,c(1,2,4)]
+ic50 <- y[,c(1,2,3)]
+
+auc <- auc %>%
+  mutate(cell_line = sub("16992C", "c", cell_line))
+  
+```
+
+
+```{r find most variable drugs based on AUC}
+# filtering
+meanAUC <- auc %>%
+  group_by(agent, cell_line) %>%
+  summarise(meanAUC = mean(AUC, na.rm = TRUE), .groups = "drop")
+
+lower_AUCs <- meanAUC %>%
+  group_by(agent) %>%
+  summarise(mAUC_ALL = mean(meanAUC, na.rm = TRUE), .groups = "drop") %>%
+  filter(mAUC_ALL < 0.85) %>%
+  pull(agent)
+
+# most variable
+topAUCs <- meanAUC %>%
+  filter(agent %in% lower_AUCs,
+         agent != "Irinotecan") %>%
+  group_by(agent) %>%
+  summarise(var_across_clones = var(meanAUC, na.rm = TRUE),
+            sd_across_clones  = sd(meanAUC, na.rm = TRUE),
+            .groups = "drop") %>%
+    arrange(desc(sd_across_clones)) %>%
+  slice_head(n = 6) %>%
+  pull(agent)
+topAUCs
+
+```
+
+
+```{r plot variable AUC}
+# create folder
+dir.create("AUC_plots", showWarnings = FALSE)
+
+# specific drugs
+drugs <- c("Elesclomol", "RSL3", "BAY-876", "Gemcitabine", "Paclitaxel", "Dinaciclib")
+
+# plot bar graph for triplos
+plots <- ggplot(auc[auc$agent %in% topAUCs,], aes(x = cell_line, y = AUC, fill = cell_line)) +
+  scale_fill_manual(values = clone_colors) +
+  # Bars = mean across replicates
+  stat_summary(fun = mean, geom = "col") +
+  
+  # Error bars = standard deviation
+  stat_summary(
+    fun.data = mean_sdl,   # mean ± SD
+    fun.args = list(mult = 1),
+    geom = "errorbar",
+    width = 0.2,
+    color = "black",
+    show.legend = F
+  ) +
+  
+  # Individual dots
+  geom_jitter(width = 0.05, size = 2, color = "black", alpha = 0.8) +
+  
+  facet_wrap(~ agent, nrow = 1) +
+  theme_minimal() +
+  labs(
+    y = "AUC",
+    fill = "Clone",
+    x = "Clones"
+  ) +
+  theme_linedraw() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.text = element_text(size = 14),
+    axis.title = element_text(size = 18),
+    panel.spacing = unit(1, "lines"),
+    strip.text = element_text(size = 15, face = "bold"),
+    legend.text = element_text(size = 15),
+    legend.title = element_text(size = 15),
+    title = element_text(size = 18)
+  )
+
+plots
+ggsave("AUCplots/top7_variable_AUC.png", plots, width = 15)
+```
+
+```{r}
+# heatmap AUC
+sn<-spread(auc, cell_line, meanAUC)
+snm<-sn[,-1]
+rownames(snm)<-sn$agent
+m<-as.matrix(snm)
+# fix annotations
+colnames(m) <- c("C16", "C17", "C6", "C9")
+sensitivity <- data.frame(
+  Clones = c("C16", "C17", "C6", "C9"),
+  Sensitivity = c("Most resistant", "Most resistant", "Most sensitive", "Most sensitive")
+)
+rownames(sensitivity) <- sensitivity$Clones
+sensitivity$Clones <- NULL
+ann_colors <- list(
+  Sensitivity = c(
+    "Most resistant" = "darkred",
+    "Most sensitive" = "darkgreen"
+  )
+)
+
+# plot heatmap
+pheatmap(m, cluster_rows=T,angle_col = 90, cluster_cols=F, clustering_distance_cols="euclidean", clustering_distance_rows ="euclidean", scale="row", fontsize_row=5, show_rownames = T, treeheight_row = 2, annotation_col = sensitivity, annotation_colors = ann_colors, filename = "Heatmap_AUC_C69vsC1617.png")
+
+# plot heatmap of viability
+  # create color palette:
+palette <- viridis(100, option = "magma")
+breaks <- c(seq(min(mat), 1, length.out = 99), max(mat))
+
+pheatmap(mat_subset, angle_col = 45, cluster_cols=F, clustering_distance_cols="euclidean", clustering_distance_rows ="euclidean", fontsize_row=5, show_rownames = T, treeheight_row = 2, annotation_col = sensitivity, annotation_colors = ann_colors, breaks = breaks, color = palette, filename = "heatmap_viability_C69vsC1617.png")
+```
+
+
+```{r ΔAUC plot prep}
+# make df's per comparison
+   # 6 vs 17
+deltaAUC_617 <- auc %>%
+  filter(cell_line %in% c("16992C6", "16992C17")) %>%
+  pivot_wider(values_from = meanAUC, names_from = cell_line) %>%
+  mutate(
+    dAUC = `16992C17` - `16992C6`,
+    response = case_when(
+      dAUC > 0.15 ~ "more effective in C6/9",
+      dAUC < -0.15 ~ "more effective in C16/17",
+      TRUE ~ " "
+    ),
+    comparison = "C6vsC17"
+  ) %>%
+  select(agent, dAUC, response, comparison) %>%
+  arrange(dAUC)
+  # 6 vs 16
+deltaAUC_616 <- auc %>%
+  filter(cell_line %in% c("16992C6", "16992C16")) %>%
+  pivot_wider(values_from = meanAUC, names_from = cell_line) %>%
+  mutate(
+    dAUC = `16992C16` - `16992C6`,
+    response = case_when(
+      dAUC > 0.15 ~ "more effective in C6/9",
+      dAUC < -0.15 ~ "more effective in C16/17",
+      TRUE ~ " "
+    ),
+    comparison = "C6vsC16"
+  ) %>%
+  select(agent, dAUC, response, comparison) %>%
+  arrange(dAUC)
+  # 9 vs 16
+deltaAUC_916 <- auc %>%
+  filter(cell_line %in% c("16992C9", "16992C16")) %>%
+  pivot_wider(values_from = meanAUC, names_from = cell_line) %>%
+  mutate(
+    dAUC = `16992C16` - `16992C9`,
+    response = case_when(
+      dAUC > 0.15 ~ "more effective in C6/9",
+      dAUC < -0.15 ~ "more effective in C16/17",
+      TRUE ~ " "
+    ),
+    comparison = "C9vsC16"
+  ) %>%
+  select(agent, dAUC, response, comparison) %>%
+  arrange(dAUC)
+  # 9 vs 17
+deltaAUC_917 <- auc %>%
+  filter(cell_line %in% c("16992C9", "16992C17")) %>%
+  pivot_wider(values_from = meanAUC, names_from = cell_line) %>%
+  mutate(
+    dAUC = `16992C17` - `16992C9`,
+    response = case_when(
+      dAUC > 0.15 ~ "more effective in C6/9",
+      dAUC < -0.15 ~ "more effective in C16/17",
+      TRUE ~ " "
+    ),
+    comparison = "C9vsC17"
+  ) %>%
+  select(agent, dAUC, response, comparison) %>%
+  arrange(dAUC)
+
+
+dAUC_C6 <- bind_rows(deltaAUC_616, deltaAUC_617)
+dAUC_C6 <- dAUC_C6 %>%
+  mutate(row = c(1:192),
+         label = case_when(
+           response == "more effective in C6/9" ~ agent,
+           response == "more effective in C16/17" ~ agent,
+           TRUE ~ " "
+         )
+  )
+
+dAUC_C9 <- bind_rows(deltaAUC_916, deltaAUC_917)
+dAUC_C9 <- dAUC_C9 %>%
+  mutate(row = c(1:192))
+
+# all together
+dAUCs <- bind_rows(dAUC_C6, dAUC_C9)
+dAUCs <- dAUCs %>%
+  mutate(row = c(1:384))
+# add drug labels
+dAUCs <- dAUCs %>%
+  mutate(label = case_when(
+    row %in% c(384, 288, 192, 96, 185, 92, 1, 194, 195, 3, 291, 97, 292, 98) ~ agent
+  ))
+```
+
+```{r ΔAUC PLOTS}
+# label drugs that are more effective in both their comparisons
+drugs <- c("LY2090314", "MK-22062HCl", "VPS34-IN1", "Irinotecan", "Ribociclib", "CP-673451")
+
+
+drugresponse <- ggplot(dAUCs, aes(x = reorder(row, dAUC), y = dAUC, color = response, shape = comparison)) +
+  geom_hline(yintercept = 0) +
+  geom_hline(yintercept = c(-0.15, 0.15),
+             color = "black", linetype = "dotted", linewidth = 0.5) +
+  geom_point(size = 4)  +
+  scale_color_manual(values = c(
+    #"more effective in C6" = "darkgreen",
+    "more effective in C6/9" = "darkgreen",
+    "more effective in C16/17" = "darkred",
+    " " = "grey"
+  ))  +
+ scale_shape_manual(values = c(
+    "C6vsC16" = 2,   # filled circle
+    "C6vsC17" = 20,    # filled triangle
+    "C9vsC16" = 4,
+    "C9vsC17" = 17
+)) +
+ #geom_text_repel(
+ # data = dAUC_C9 %>% filter(agent %in% drugs),
+  #aes(label = agent),
+  #max.overlaps = Inf,     # allow unlimited overlaps before skipping
+  #force = 1.5,            # strength of repulsion (default is 1)
+  #force_pull = 0.5,       # how strongly labels are pulled toward points
+  #box.padding = 0.5,      # whitespace around labels
+  #point.padding = 0.2,
+  #size = 5,
+  #colour = "black"
+  
+  theme_classic() +
+  labs(x = "Drugs", y = "ΔAUC", color = "Response", shape = "Comparison") +
+  theme(
+  legend.position = c(0.37, 0.98),
+  legend.justification = c("right", "top"),
+  axis.text.x = element_blank(),
+  legend.text = element_text(size = 11),
+  legend.title = element_text(size = 12, face = "bold"),
+  axis.text.y = element_text(size = 12),
+  axis.title = element_text(size = 14),
+  legend.background = element_rect(
+    color = "black",   # border color
+    fill = "white",    # background color
+    linewidth = 0.5
+  )
+) 
+
+drugresponse
+ggsave("drugresponse_C69vs1617.png", drugresponse)
+
+```
+
+
+
+```{r IC50}
+# create folder for IC50 plots
+dir.create("IC50_plots", showWarnings = FALSE)
+
+  # most variable IC50s --> without extra cutoff this will give high IC50s!
+    # cutoff
+top10_varIC50 <- ic50 %>%
+  group_by(agent) %>%
+  summarise(var_across_clones = var(IC50, na.rm = TRUE),
+            sd_across_clones  = sd(IC50, na.rm = TRUE),
+            .groups = "drop") %>%
+  arrange(desc(var_across_clones)) %>%
+  slice_head(n = 5) %>%
+  pull(agent)
+
+# with cut off at 3 mM
+  # make cut off
+top5_IC50_cutoff <- ic50 %>%
+  group_by(agent) %>%
+  filter(all(IC50 < 10)) %>%
+  mutate(meanIC50 = 
+           mean(IC50, na.rm = TRUE)) %>%
+  summarise(
+    var_across_clones = var(IC50),
+    sd_across_clones = sd(IC50),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(sd_across_clones)) %>%
+  pull(agent) %>%
+  head(n=5)
+
+# remove 16992
+ ic50 <- ic50 %>% mutate(cell_line = sub("16992", "", cell_line))
+```
+
+```{r plot variable IC50s}
+plots <- ggplot(ic50[ic50$agent %in% top5_IC50_cutoff,], aes(x = cell_line, y = IC50, fill = cell_line)) +
+  # Bars = mean across replicates
+  stat_summary(fun = mean, geom = "col") +
+  
+  # Error bars = standard deviation
+  stat_summary(
+    fun.data = mean_sdl,   # mean ± SD
+    fun.args = list(mult = 1),
+    geom = "errorbar",
+    width = 0.2,
+    color = "black",
+    show.legend = F
+  ) +
+  
+  # Individual dots
+  geom_jitter(width = 0.05, size = 2, color = "black", alpha = 0.8) +
+  
+  facet_wrap(~ agent, nrow = 1) +
+  theme_minimal() +
+  labs(
+    y = "IC50",
+    fill = "Clones",
+    x = "Clones",
+    #title = "Mean IC50 per clone"
+  ) +
+  theme_linedraw() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.text = element_text(size = 16),
+    axis.title = element_text(size = 16),
+    panel.spacing = unit(1, "lines"),
+    strip.text = element_text(size = 15, face = "bold"),
+    legend.text = element_text(size = 15),
+    legend.title = element_text(size = 15),
+    title = element_text(size = 18)
+  )
+
+plots
+ggsave("IC50plots/top5_variable_IC50_cutoff10.png", plots, width = 15)
+```
+
+
+```{r for loop for IC50 plots}
+plot_dir <- file.path(getwd(), "IC50plots")
+if (!dir.exists(plot_dir)) dir.create(plot_dir)
+
+# Get unique drugs
+agents <- unique(IC50_df$agent)
+
+# Loop over each drug
+for (drug in agents) {
+
+  message("Processing: ", drug)
+
+  # Filter dataframe for this drug
+  df_sub <- subset(IC50_df, agent == drug)
+
+  # Skip if no data
+  if (nrow(df_sub) == 0) {
+    message("No data for ", drug, ", skipping...")
+    next
+  }
+
+  # Create the plot
+  p <- ggplot(df_sub, aes(x = cell_line, y = IC50, fill = cell_line)) +
+    stat_summary(fun = mean, geom = "col") +
+    stat_summary(
+      fun.data = mean_sdl,
+      fun.args = list(mult = 1),
+      geom = "errorbar",
+      width = 0.2,
+      color = "black",
+      show.legend = FALSE
+    ) +
+    geom_jitter(width = 0.05, size = 2, color = "black", alpha = 0.8) +
+    labs(
+      y = "IC50",
+      fill = "Clone",
+      x = "Clone",
+      title = paste("Mean IC50 per clone - ", drug)
+    ) +
+    theme_linedraw() +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      panel.spacing = unit(1, "lines"),
+      axis.text = element_text(size = 16),
+      axis.title = element_text(size = 16),
+      strip.text = element_text(size = 15, face = "bold"),
+      title = element_text(size = 18)
+    )
+
+  # Clean drug name for filename (replace illegal characters)
+  drug_clean <- gsub("[^\\w]", "_", drug, perl = TRUE)
+
+  # Save plot
+  plot_file <- file.path(plot_dir, paste0(drug_clean, "_IC50.png"))
+  ggsave(plot_file, p, width = 6, height = 8, dpi = 300)
+}
+```
+
+```{r for loop for AUC plots}
+plot_dir <- file.path(getwd(), "AUCplots")
+if (!dir.exists(plot_dir)) dir.create(plot_dir)
+
+# Get unique drugs
+agents <- unique(auc$agent)
+
+# Loop over each drug
+for (drug in agents) {
+
+  message("Processing: ", drug)
+
+  # Filter dataframe for this drug
+  df_sub <- subset(auc, agent == drug)
+
+  # Skip if no data
+  if (nrow(df_sub) == 0) {
+    message("No data for ", drug, ", skipping...")
+    next
+  }
+
+  # Create the plot
+  p <- ggplot(df_sub, aes(x = cell_line, y = AUC, fill = cell_line)) +
+    stat_summary(fun = mean, geom = "col") +
+    stat_summary(
+      fun.data = mean_sdl,
+      fun.args = list(mult = 1),
+      geom = "errorbar",
+      width = 0.2,
+      color = "black",
+      show.legend = FALSE
+    ) +
+    geom_jitter(width = 0.05, size = 2, color = "black", alpha = 0.8) +
+    labs(
+      y = "AUC",
+      fill = "Clone",
+      x = "Clone",
+      title = paste("Mean AUC per clone - ", drug)
+    ) +
+    theme_linedraw() +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      panel.spacing = unit(1, "lines"),
+      axis.text = element_text(size = 16),
+      axis.title = element_text(size = 16),
+      strip.text = element_text(size = 15, face = "bold"),
+      title = element_text(size = 18)
+    )
+
+  # Clean drug name for filename (replace illegal characters)
+  drug_clean <- gsub("[^\\w]", "_", drug, perl = TRUE)
+
+  # Save plot
+  plot_file <- file.path(plot_dir, paste0(drug_clean, "_AUC.png"))
+  ggsave(plot_file, p, width = 6, height = 8, dpi = 300)
+}
+
+```
+
+```{r}
+# heatmap IC50 or AUC
+sn<-spread(meanIC50_df, cell_line, meanIC50)
+snm<-sn[,-1]
+rownames(snm)<-sn$agent
+m<-as.matrix(snm)
+m[is.infinite(m)] <- NA
+m <- m[complete.cases(m), ]
+pheatmap(m, cluster_rows=T,angle_col = 90, cluster_cols=F, clustering_distance_cols="euclidean", clustering_distance_rows ="euclidean", fontsize_row=5, show_rownames = T, filename = "heatmap_IC50.png", na_col = "grey")
+
+pheatmap(m)
+```
+
+
+
+

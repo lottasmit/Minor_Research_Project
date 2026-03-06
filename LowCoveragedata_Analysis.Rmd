@@ -1,0 +1,856 @@
+---
+title: "Low Coverage Data Analysis"
+output: html_document
+date: "2025-09-04"
+---
+```{r}
+# install packages
+install.packages("tidyverse")
+install.packages("ggplot2")
+install.packages("dplyr")
+install.packages("VennDiagram")
+
+# load packages
+library(tidyverse)
+library(ggplot2)
+library(dplyr)
+library(VennDiagram)
+
+```
+
+
+``` {r setup}
+# load in dataset
+lowcoverage_dataset <- read.csv("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/lowcoveragedata/merged_clones_lc_dt.csv", sep = ";")
+  # transform Mean into numbers
+lowcoverage_dataset$Mean <- gsub(",", ".", lowcoverage_dataset$Mean)
+lowcoverage_dataset$Mean <- as.numeric(lowcoverage_dataset$Mean)
+lowcoverage_dataset$Doublingtime <- gsub(",", ".", lowcoverage_dataset$Doublingtime)
+lowcoverage_dataset$Doublingtime <- as.numeric(lowcoverage_dataset$Doublingtime)
+lowcoverage_dataset$CellLine <- as.character(lowcoverage_dataset$CellLine)
+lowcoverage_dataset$Clone <- as.character(lowcoverage_dataset$Clone)
+
+dt_16992 <- read.table(file = "C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/Drugs screen/KRASi/Round2/Doublingtime.txt", sep = ";", header= T)
+
+dt_16992 <- dt_16992 %>%
+  pivot_longer(cols = everything(), names_to = "clone", values_to = "doublingtime" )
+dt_16992$clone <- sub("^X", "", dt_16992$clone)
+dt_16992$doublingtime <- gsub(",", ".", dt_16992$doublingtime)
+
+```
+
+```{r filtering}
+# filter on cell line
+lc_16992 <- lowcoverage_dataset %>% 
+  dplyr::filter(CellLine == "16992")
+
+# filter on genes 
+lc_cdkn2a <- lowcoverage_dataset %>%
+  filter(Gene == "Cdkn2a")
+
+# filtering on clones
+  # select top 3 slowest growing clones
+slowest_16992 <- dt_16992 %>%
+  arrange(desc(doublingtime)) %>%
+  slice_head(n = 5)
+slowest_16992 <- slowest_16992$clone
+
+  # select top 3 fastest growing clones
+fastest_16992 <- dt_16992 %>%
+  arrange(doublingtime) %>%
+  slice_head(n = 5)
+fastest_16992 <- fastest_16992$clone
+
+  # filter on top 5s
+lc_top10_16992 <- lc_16992 %>%
+  filter(Clone %in% c(slowest_16992, fastest_16992))
+
+lc_top10_16992 <- lc_top10_16992 %>%
+  mutate(
+    growth = case_when(
+      Clone %in% slowest_16992 ~ "slowest",
+      Clone %in% fastest_16992 ~ "fastest",
+      TRUE ~ "other"
+    )
+  )
+  # remove cdkn2a for better visualisation
+lc_top10_16992_filtered <- lc_top10_16992 %>%
+  filter(Gene != "Cdkn2a")
+```
+
+```{r analysis}
+# common genes among clones
+commongenes_16992 <- lc_16992 %>%
+  group_by(Gene) %>%
+  filter(n() >= 40) %>%
+  ungroup()
+
+  # mean expression of genes
+Arid1a_mean <- lc_16992$Mean[lc_16992$Gene == "Arid1a"]
+Arid1a_mean <- mean(Arid1a_mean)
+Arid1a_mean
+
+mean(commongenes_16992$Mean[commongenes_16992$Gene == "Spen"])
+
+```
+
+
+```{r plotting}
+# plotting
+ggplot(lc_top10_16992_filtered[lc_top10_16992_filtered$Gene == "Tal2",], aes(Gene, Mean, fill = growth, colour = growth)) +
+  #geom_boxplot() +
+  geom_jitter() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_fill_manual(values = c("fastest" = "steelblue", "slowest" = "tomato")) +
+  scale_color_manual(values = c("fastest" = "steelblue", "slowest" = "tomato")) +
+  labs(title = "Gene expression slowest vs fastest clones", x = "Genes", x = "Mean Expression")
+  
+
+ggplot(lc_16992_filtered, aes(x = Gene, y = Mean, color = Doublingtime)) +
+  geom_jitter(width = 0.2, size = 2, alpha = 0.8) +  # spread dots to avoid overlap
+  scale_color_gradient(low = "blue", high = "red") +  # slow = blue, fast = red
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(
+    title = "Gene Expression Per Clone",
+    x = "Genes",
+    y = "Mean Expression",
+    color = "Doubling Time"
+  )
+
+lc_16992 <- lc_16992 %>%
+  mutate(alteration = case_when(
+    Mean >= 0 ~ "Increased",
+    Mean <= 0 ~ "Decreased"
+  ))
+
+CNVplot <-ggplot(lc_16992, aes(x=Gene, fill = alteration)) + 
+  geom_bar() + 
+  theme_linedraw() +
+  theme(axis.text.x = element_text(angle = 48, hjust = 1, size = 14),
+        axis.text.y = element_text(size = 16),
+        axis.title = element_text(size = 18),
+        legend.text = element_text(size = 16),
+        legend.title = element_text(size = 16)) +
+  scale_fill_manual(values = c("Increased" = "#C90C0C", "Decreased" = "#29059E")) +
+  labs(y = "Number of clones with CNV",
+       x = "Genes",
+       fill = "CNV")
+CNVplot
+
+ggsave(filename = "CloneswithCNVs.png", plot =  CNVplot, width = 12)
+```
+
+```{r analysis}
+# comparing fast vs slow clones
+# clone 30 and 31 are fairly similar except growth
+cl23_6_16992 <- lc_top10_16992 %>%
+  filter(Clone %in% c("23", "6"))
+
+ggplot(cl23_6_16992, aes(Gene, Mean, colour = growth)) +
+  geom_jitter(width = 0.2, size = 2, alpha = 0.8) +
+  scale_color_manual(values = c("fastest" = "steelblue", "slowest" = "tomato")) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Gene expression clone 6 (slowest) vs 23 (fastest)", x = "Genes", x = "Mean Expression")
+
+fastgenes_16992 <- lc_top10_16992 %>%
+  filter(growth == "fastest")
+fastgenes_16992 <- fastgenes_16992 %>%
+  mutate(
+    regulated = case_when(
+      Mean >= 0 ~ "upregulated",
+      Mean <= 0 ~ "downregulated"
+    )
+  )
+
+ggplot(lc_16992, aes(x=Gene, fill = variation)) + 
+  geom_bar() + 
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_fill_manual(values = c("increased" = "darkgreen", "decreased" = "darkred")) +
+  labs(y = "Number of clones")
+
+```
+
+```{r comparing clones}
+# clones reacting different to single conc. drugscreen
+variableclones_drugscreen <- lc_16992 %>%
+  filter(Clone %in% c("6", "17"))
+
+# plot
+ggplot(variableclones_drugscreen, aes(Gene, Mean, color = Clone)) +
+  geom_jitter(width = 0.2, size = 2, alpha = 0.8) +
+  #scale_color_manual(values = c("3" = "steelblue", "7" = "tomato")) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "CNV in most sensitive vs resistant clones", x = "Genes")
+
+# making venn diagrams of different genes with CNV
+C4 <- lc_16992$Gene[lc_16992$Clone == "4"]
+C3 <- lc_16992$Gene[lc_16992$Clone == "13"]
+C6 <- lc_16992$Gene[lc_16992$Clone == "6"]
+C7 <- lc_16992$Gene[lc_16992$Clone == "7"]
+C8 <- lc_16992$Gene[lc_16992$Clone == "8"]
+C9 <- lc_16992$Gene[lc_16992$Clone == "9"]
+C10 <- lc_16992$Gene[lc_16992$Clone == "10"]
+C12 <- lc_16992$Gene[lc_16992$Clone == "12"]
+C14 <- lc_16992$Gene[lc_16992$Clone == "14"]
+C15 <- lc_16992$Gene[lc_16992$Clone == "15"]
+C16 <- lc_16992$Gene[lc_16992$Clone == "16"]
+C17 <- lc_16992$Gene[lc_16992$Clone == "17"]
+C18 <- lc_16992$Gene[lc_16992$Clone == "18"]
+C24 <- lc_16992$Gene[lc_16992$Clone == "24"]
+C25 <- lc_16992$Gene[lc_16992$Clone == "25"]
+C26 <- lc_16992$Gene[lc_16992$Clone == "26"]
+C39 <- lc_16992$Gene[lc_16992$Clone == "39"]
+
+Clones <- list("Clone 6" = C6, "Clone 9" = C9, "Clone 1" = C24, "Clone 26" = C26, "Clone 39" = C39)
+
+
+venn <- ggVennDiagram(
+  Clones, label_alpha = 0,
+  set_color = c("#c1ba1d", "#34b36c",  "#5e63bf", "#c235b6", "#076"),
+  label = "count",
+  #category.names = c("Clone 6", "Clone 6", "Clone 12", "Clone 16"),
+  set_size = 3) +
+  scale_fill_gradient(low="grey90",high = "#f93e3e") +
+  labs(fill = "Gene count") +
+  theme(legend.title = element_text(size = 13, face = "bold"),
+        legend.text = element_text(size = 12),
+        legend.position = "right") 
+
+ ggVennDiagram(
+  clones, label_alpha = 0,
+  set_color = c("#c1ba1d", "#34b36c"),
+  label = "count",
+  #category.names = c("Clone 6", "Clone 6", "Clone 12", "Clone 16"),
+  set_size = 3) +
+  scale_fill_gradient(low="grey90",high = "#f93e3e") +
+  labs(fill = "Gene count") +
+  theme(legend.title = element_text(size = 13, face = "bold"),
+        legend.text = element_text(size = 12),
+        legend.position = "right") 
+venn
+```
+
+```{r comparing cell lines}
+# comparing cell lines
+lc_dataset_filtered <- lowcoverage_dataset %>%
+  filter(Gene != "Cdkn2a")
+lc_dataset_filtered$CellLine <- as.character(lc_dataset_filtered$CellLine)
+
+ggplot(lowcoverage_dataset, aes(Gene, Mean, fill = CellLine)) +
+  geom_boxplot() +
+  scale_fill_manual(values = c("16992" = "darkblue", "9481" = "darkgreen", "8248" = "darkred")) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Gene expression per cell line", x = "Genes", x = "Mean Expression")
+
+lowcoverage_dataset <- lowcoverage_dataset %>%
+  mutate(variation = case_when(
+    Mean >= 0 ~ "increased",
+    Mean <= 0 ~ "decreased"
+  ))
+
+ggplot(lowcoverage_dataset, aes(x=Clone, fill = CellLine)) + 
+  geom_bar() + 
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 48, hjust = 1)) +
+  #scale_fill_manual(values = c("16992" = "darkgreen", "8248" = "darkred", "9481" = "darkblue")) +
+  labs(y = "Genes",
+       x = "Clones") +
+  facet_grid(~CellLine)
+
+```
+
+```{r}
+# analying cell line 9481
+lc_dataset_filtered$Clone <- as.character(lc_dataset_filtered$Clone)
+
+lc_9481 <- lowcoverage_dataset %>%
+  filter(CellLine == "9481") %>%
+  mutate(
+    growth = case_when(
+      Clone %in% c("33", "25", "36", "32", "28") ~ "slowest",
+      Clone %in% c("15", "17", "20", "4", "20") ~ "fastest",
+      TRUE ~ "other"
+  ))
+lc_top10_9481 <- lc_9481 %>%
+  filter(growth != "other")
+
+ggplot(lc_top10_9481, aes(Gene, Mean, fill = growth, color = growth)) +
+  geom_boxplot() +
+  scale_fill_manual(values = c("fastest" = "steelblue", "slowest" = "tomato")) +
+  scale_color_manual(values = c("fastest" = "steelblue", "slowest" = "tomato")) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Gene expression slowest vs fastest clones", x = "Genes", x = "Mean Expression")
+
+ggplot(lowcoverage_dataset, aes(Clone)) +
+  geom_bar(aes(fill = CellLine))  + 
+  theme_light() + 
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+        strip.text = element_text(size = 14, face = "bold")) +
+  labs(y = "Number of genes with CNV") +
+  facet_grid(~CellLine) 
+  
+
+```
+
+```{r}
+# adding ploidy data
+lc_16992 <- lc_16992 %>%
+  mutate(Ploidy = case_when(
+    Clone %in% c("14", "18", "24", "26", "39") ~ "Aneuploid",
+    Clone %in% c("36", "16") ~ "Mixed",
+    TRUE ~ "Diploid"
+  ))
+```
+
+```{r}
+# comparing on ploidy data
+ggplot(lc_16992_filtered, aes(Gene, Mean, fill = Ploidy, color = Ploidy)) +
+  geom_boxplot() +
+  scale_fill_manual(values = c("Aneuploid" = "#450", "Diploid" = "#399", "Mixed" = "#329")) +
+  scale_color_manual(values = c("Aneuploid" = "#450", "Diploid" = "#399", "Mixed" = "#329")) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Gene expression diploid vs aneuploid clones", x = "Genes", x = "Mean Expression")
+
+lc_16992_filtered <- lc_16992 %>%
+  filter(Gene != "Cdkn2a")
+
+ggplot(lc_16992_filtered, aes(Clone, fill = Ploidy)) +
+  geom_bar()  + 
+  theme_light() + 
+  scale_fill_manual(values = c("Aneuploid" = "#450", "Diploid" = "#399", "Mixed" = "#130")) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+        strip.text = element_text(size = 14, face = "bold")) +
+  labs(y = "Number of genes with CNV") +
+  facet_grid(~Ploidy) 
+
+```
+```{r}
+install.packages("pheatmap")
+library(pheatmap)
+
+
+# Sort genes by Chr and Start, then make an ordered factor
+df <- lc_16992 %>% 
+   arrange(Chrom, Start)
+df$Clone <- factor(df$Clone)
+df$Gene <- factor(df$Gene, levels = unique(df$Gene))
+
+
+# Heatmap with ggplot2
+ploidy_colors <- c("Diploid" = "blue", "Aneuploid" = "green", "Mixed" = "red")
+
+ggplot(df, aes(x = Gene, y = Clone, fill = Mean)) +
+  geom_tile() +
+  scale_fill_viridis_c(option = "magma") +
+  theme_minimal(base_size = 10) +
+  theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.text.y = element_text(
+      colour = ploidy_colors[clone_ploidy$Ploidy[match(levels(df$Clone), clone_ploidy$Clone)]]
+    )
+  ) +
+  labs(
+    title = "Coverage across clones (Cellline 16992)",
+    x = "Genes (ordered by genome)",
+    y = "Clones"
+  )
+
+```
+
+
+```{r}
+# comparing KRAS resistant clones to non-resistant --> not true, seem all resistant
+  # labeling
+lc_16992_drugs <- lc_16992 %>%
+  filter(Clone %in% c("6", "9", "16", "17")) %>%
+  mutate(drugs = case_when(
+    Clone %in% c("6", "9", "1") ~ "sensitive",
+    Clone %in% c("16", "17") ~ "resistant"))
+
+lc_16992_drugs <- lc_16992 %>%
+  select(Clone %in% c("6", "9", "16", "17"))
+
+ggplot(lc_16992_drugs, aes(Gene, Mean, color = drugs)) +
+  geom_jitter() +
+  #scale_color_manual(values = c("3" = "steelblue", "7" = "tomato")) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+ #labs(title = "CNV in most sensitive vs resistant clones", x = "Genes")
+
+```
+
+
+```{r}
+# comparing all cell lines
+  # create lists of genes with CNVs
+cellline16992 <- unique(lowcoverage_dataset$Gene[lowcoverage_dataset$CellLine == "16992"])
+cellline8248 <- unique(lowcoverage_dataset$Gene[lowcoverage_dataset$CellLine == "8248"])
+cellline9481 <- unique(lowcoverage_dataset$Gene[lowcoverage_dataset$CellLine == "9481"])
+
+celllines <- list("16992" = cellline16992, "8248" = cellline8248, "9481" = cellline9481)
+
+  # plot lists per cell line in venn diagram
+venn <- ggVennDiagram(
+  celllines, label_alpha = 0,
+  set_color = c("#c1ba1d", "#34b36c",  "#5e63bf"),
+  label = "count",
+  category.names = c("16992", "8248", "9481"),
+  set_size = 3) +
+  scale_fill_gradient(low="grey90",high = "#f93e3e") +
+  labs(fill = "Gene count") +
+  theme(legend.title = element_text(size = 13, face = "bold"),
+        legend.text = element_text(size = 12),
+        legend.position = "right") 
+venn
+
+  # analyze overlap
+overlap_all <- Reduce(intersect, celllines)
+overlap_all
+
+# comparing the genes with gains or losses in CNV: use same script, but these inputs
+cellline16992 <- unique(lowcoverage_dataset$Gene[lowcoverage_dataset$CellLine == "16992" & lowcoverage_dataset$Mean < 0])
+cellline9481 <- unique(lowcoverage_dataset$Gene[lowcoverage_dataset$CellLine == "9481" & lowcoverage_dataset$Mean < 0])
+cellline8248 <- unique(lowcoverage_dataset$Gene[lowcoverage_dataset$CellLine == "8248" & lowcoverage_dataset$Mean < 0])
+celllines <- list("16992" = cellline16992, "9481" = cellline9481, "8248" = cellline8248)
+
+venn <- ggVennDiagram(
+  celllines, label_alpha = 0,
+  set_color = c("#c1ba1d", "#34b36c", "#5e63bf"),
+  label = "count",
+  category.names = c("16992", "9481", "8248"),
+  set_size = 3) +
+  scale_fill_gradient(low="grey90",high = "#f93e3e") +
+  labs(fill = "Gene count") +
+  theme(legend.title = element_text(size = 13, face = "bold"),
+        legend.text = element_text(size = 12),
+        legend.position = "right") 
+venn
+
+# create a bar plot to show comparison
+lowcoverage_dataset <- lowcoverage_dataset %>%
+  mutate(alteration = case_when(
+    Mean > 0 ~ "Increased",
+    Mean < 0 ~ "Decreased"
+  ))
+
+ggplot(lowcoverage_dataset, aes(alteration, fill = CellLine)) +
+  geom_bar() +
+  facet_grid(~CellLine) +
+  theme_bw()
+
+```
+
+```{r KRASi}
+# compare most sensitive vs resistant clones
+  # sensitive
+C7 <- lc_16992 %>%
+  filter(Clone == "7") %>%
+  pull(Gene)
+C8 <- lc_16992 %>%
+  filter(Clone == "8") %>%
+  pull(Gene)
+C15 <- lc_16992 %>%
+  filter(Clone == "15") %>%
+  pull(Gene)
+C14 <- lc_16992 %>%
+  filter(Clone == "14") %>%
+  pull(Gene)
+
+  # resistant
+C4 <- lc_16992 %>%
+  filter(Clone == "4") %>%
+  pull(Gene)
+C12 <- lc_16992 %>%
+  filter(Clone == "12") %>%
+  pull(Gene)
+C19 <- lc_16992 %>%
+  filter(Clone == "19") %>%
+  pull(Gene)
+
+
+
+
+ggVennDiagram(
+  list("C6" = C6, "C9" = C9,"C16" = C16,  "C17" = C17), label_alpha = 0,
+  label = "count",
+  set_size = 6,
+   set_color = c("darkgreen", "lightgreen", "darkred","red")) +
+  labs(fill = "Genes") +
+  scale_fill_gradient(low="#E9EBFC",high = "#16268D") +
+  theme(legend.title = element_text(size = 13, face = "bold"),
+        legend.text = element_text(size = 12),
+        legend.position = "right") 
+
+intersect(C7, C8) %>%
+  setdiff(C4) %>%
+  setdiff(C12)
+unique_C7 <- setdiff(C7, union(C14, union(C4, C19)))
+
+```
+
+```{r compare clones}
+# order clones
+lc_16992$clone <- factor(
+  lc_16992$Clone,
+  levels = 1:40
+)
+lc_16992$Clone <- paste0("c", lc_16992$Clone)
+
+# make plots
+ ggplot(lc_16992, aes(x = factor(Clone, levels = levels(lc_16992$Clone)), color = Clone)) + 
+  geom_bar() +
+   scale_fill_manual(values = c("decreased" = "darkred", "increased" = "darkgreen")) +
+  scale_y_continuous(n.breaks = 10) +
+  theme_classic() +
+  labs(y = "Number of genes with CNVs",
+       x = "Clones") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ ggplot(lc_16992, aes(x = Gene, fill = Clone)) + 
+  geom_bar() +
+   scale_fill_manual(values = c(clone_colors)) +
+ # scale_fill_manual(values = c("decreased" = "darkred", "increased" = "darkgreen")) +
+  scale_y_continuous(n.breaks = 10) +
+  theme_classic() +
+  labs(y = "Number of clones with CNVs",
+       x = "Genes") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+CNVplot
+ 
+# save
+ggsave("CNVsperclone.png", CNVplot, width = 10)
+ggsave("ClonesperCNV.png", CNVplot, width = 10)
+
+
+
+
+```
+```{r}
+# comparing RNA-seq
+lc_ploidy <- lc_16992 %>%
+  filter(Clone %in% c("14", "18", "24", "26", "39"),
+         Gene %in% sig)
+```
+
+```{r}
+# cnv matrix
+cnv_mat <- lc_16992 %>%
+  dplyr::select(Clone, Gene, Mean) %>%
+  pivot_wider(
+    names_from = Clone,
+    values_from = Mean,
+    values_fill = 0
+  ) %>%
+  column_to_rownames(var = "Gene") 
+colnames(cnv_mat) <- paste0("c", colnames(cnv_mat))
+
+# CNV into Z-scores for comparison
+cnv_z_scores <- t(scale(t(as.matrix(cnv_mat))))
+
+# z-scores out of vst counts
+vst_mat <- as.data.frame(collapsed_vsd) 
+vst_mat <- vst_mat %>%
+  filter(rownames(vst_mat) %in% rownames(cnv_z_scores)) 
+vst_z_mat <- t(scale(t(as.matrix(vst_mat))))
+
+# align
+common_genes <- intersect(rownames(cnv_z_scores), rownames(vst_z_mat))
+cnv_z_scores  <- cnv_z_scores[common_genes, ]
+vst_z_mat   <- vst_z_mat[common_genes, ]
+common_clones <- intersect(colnames(cnv_z_scores), colnames(vst_z_mat))
+cnv_z_scores  <- cnv_z_scores[ , common_clones]
+vst_z_mat   <- vst_z_mat[ , common_clones]
+```
+
+
+
+```{r comparing}
+gene_cor <- sapply(rownames(cnv_z_scores), function(g) {
+  cor(as.numeric(cnv_z_scores[g, ]), as.numeric(vst_z_mat[g, ]), method = "spearman", use = "complete.obs")
+})
+
+cor_gain <- sapply(common_genes, function(g) {
+  idx <- cnv_z_scores[g, ] > 0
+  cor(cnv_z_scores[g, idx], vst_z_mat[g, idx], method = "spearman")
+})
+
+# plot1
+df_cor <- data.frame(
+  Gene = names(gene_cor),
+  Spearman_rho = gene_cor
+)
+
+ggplot(df_cor, aes(x = Spearman_rho)) +
+  geom_histogram(bins = 50, fill = "grey70", color = "black") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  xlab("Spearman correlation (CNV vs RNA z-score)") +
+  ylab("Number of genes") +
+  theme_minimal()
+
+# moderate correlation
+md_corr_genes <- df_cor %>%
+  filter(Spearman_rho > 0.5) %>%
+  pull(Gene)
+
+```
+
+```{r heatmap}
+# plot2
+ord_genes <- names(sort(gene_cor, decreasing = TRUE))
+ord_clones <- paste0("c", 1:40)
+cnv_hm <- Heatmap(
+  cnv_z_scores[ord_genes, ],
+  name = "Copy number",
+  show_row_names = T,
+  cluster_columns = F,
+  cluster_rows = TRUE,
+) 
+
+ord_clones_cnv <- column_order(draw(cnv_hm))
+
+rna_hm <- Heatmap(
+  vst_z_mat[ord_genes, ord_clones_cnv ],
+  name = "RNA (z-score)",
+  col = colorRamp2(c(-3, 0, 3), c("blue", "white", "red")),
+  show_row_names = T,
+  cluster_columns = FALSE
+)
+
+png("RNA_LCGS_heatmaps_relativetoclones.png", width = 800, height = 500)
+
+cnv_hm + rna_hm
+
+
+```
+
+```{r}
+summary(gene_cor)
+hist(gene_cor, breaks = 50, main = "Distribution of CNV–RNA correlations", xlab = "Spearman rho")
+df_cor$dosage_class <- cut(df_cor$Spearman_rho,
+                           breaks = c(-1, 0, 0.3, 0.6, 1),
+                           labels = c("Negative/compensated", "Weak", "Moderate", "Strong"))
+```
+
+```{r}
+# lfc matrix
+dds <- readRDS("C:/Users/lotta/OneDrive - Universiteit Utrecht/General Research Profile/Data/RNA-seq/dds_DESeq2_parental_perclone.rds") 
+common_genes <- intersect(rownames(dds), rownames(cnv_mat))
+dds_sub <- dds[common_genes, ]
+coef_names <- resultsNames(dds_sub)[-1]  
+
+log2FC_list <- lapply(coef_names, function(co) {
+  lfcShrink(dds_sub, coef = co, type = "apeglm")
+})
+
+log2FC_mat <- do.call(cbind, lapply(log2FC_list, function(x) x$log2FoldChange))
+colnames(log2FC_mat) <- gsub("Clone_", "", coef_names)
+colnames(log2FC_mat) <- gsub("_vs_parental", "", colnames(log2FC_mat))
+```
+
+
+```{r}
+# complexheatmap
+# CNV colors: -1 (loss) = blue, 0 (neutral) = white, 1 (gain) = red
+col_cnv <- colorRamp2(c(-1, 0, 1), c("blue", "white", "red"))
+
+# RNA log2FC colors: negative = blue, 0 = white, positive = red
+col_rna <- colorRamp2(c(-2, 0, 2), c("blue", "white", "red"))
+
+common_genes <- intersect(rownames(cnv_mat), rownames(log2FC_mat))
+common_clones <- intersect(colnames(cnv_mat), colnames(log2FC_mat))
+
+cnv_mat <- cnv_mat[common_genes, common_clones, drop = FALSE]
+log2FC_mat <- log2FC_mat[common_genes, common_clones, drop = FALSE]
+
+# order genes by correlation
+gene_cor <- sapply(rownames(cnv_mat), function(g) {
+  cor(as.numeric(cnv_mat[g, ]), as.numeric(log2FC_mat[g, ]), method = "spearman", use = "complete.obs")
+})
+
+# order by decreasing correlation
+gene_order <- names(sort(gene_cor, decreasing = TRUE))
+
+cnv_mat <- cnv_mat[gene_order, ]
+log2FC_mat <- log2FC_mat[gene_order, ]
+
+# heatmap
+png("RNA_LCGS_heatmaps.png", width = 800, height = 500)
+Heatmap(cnv_mat,
+              name = "CNV",
+              col = col_cnv,
+              cluster_rows = TRUE,        # cluster genes
+              cluster_columns = TRUE,     # cluster clones
+              show_row_names = FALSE,
+              show_column_names = TRUE,
+              column_title = "Clones") +
+
+      Heatmap(log2FC_mat,
+              name = "RNA log2FC",
+              col = col_rna,
+              cluster_rows = FALSE,       # align to CNV rows
+              cluster_columns = FALSE,    # align to CNV columns
+              show_row_names = FALSE,
+              show_column_names = FALSE)
+dev.off()
+```
+
+
+```{r}
+# random for doubling time
+dt_diff <- read.csv("C:/Users/lotta/Downloads/clone_percent_difference_vs_parental.csv")
+```
+
+```{r}
+# comparing  outgrowth vs disappeared
+  # outgrown
+target_clones <- c("10", "17", "23", "38")
+
+sub <- lc_16992[lc_16992$Clone %in% expanded, ]
+genes_by_clone <- split(sub$Gene, sub$Clone)
+genes_outgrown <- Reduce(intersect, genes_by_clone)
+
+  # disappeared
+sub <- lc_16992[!lc_16992$Clone %in% disappeared, ]
+genes_rest <- unique(sub$Gene)
+
+# venn diagram
+ggvenn(
+  list(`Expanded clones` = genes_outgrown,
+       `Disappeared clones` = genes_rest)
+)
+
+DMSO_CNVs <- setdiff(genes_outgrown, genes_rest)
+View(lc_16992 %>% filter(Gene %in% DMSO_CNVs))
+```
+```{r}
+install.packages("ComplexUpset")
+library(ComplexUpset)
+install.packages("UpSetR")
+library(UpSetR)
+
+
+increased_CNVs <- lc_16992 %>%
+  filter(Mean > 0) %>%
+  distinct(Clone, Gene) %>%          # one entry per clone–gene
+  mutate(present = 1) %>%
+  pivot_wider(
+    names_from = Clone,
+    values_from = present,
+    values_fill = 0
+  )
+mat <- as.data.frame(increased_CNVs)
+rownames(mat) <- mat$Gene
+mat$Gene <- NULL
+
+ComplexUpset::upset(
+  mat,
+  intersect = colnames(mat)
+)
+
+upset(
+  mat,
+  sets = colnames(mat),
+  keep.order = TRUE
+)
+upset(
+  mat,
+  sets = colnames(mat),
+  matrix.color = "black",
+  main.bar.color = "black",
+  sets.bar.color = "grey50"
+)
+
+ComplexUpset::upset(
+  mat,
+  intersect = colnames(mat)
+) + scale_fill_manual(values = c("black")) +
+  labs(
+    y = "Number of genes",
+    x = "Clone overlap patterns"
+  )
+
+
+``` 
+
+```{r}
+# binary heatmap
+# make mat
+mat <- lc_16992 %>%
+  #filter(Gene != "Cdkn2a") %>%
+  group_by(Clone, Gene) %>%
+  summarise(Mean = mean(Mean), .groups="drop") %>%
+  pivot_wider(names_from = Gene, values_from = Mean, values_fill = 0) 
+mat_numeric <- as.matrix(mat[,-1])
+rownames(mat_numeric) <- mat$Clone
+rownames(mat_numeric) <- paste0("c", rownames(mat_numeric))
+
+# colors
+col_fun <- circlize::colorRamp2(
+  c(min(mat_numeric), 0, max(mat_numeric)),
+  c("darkblue", "white", "#DB3C18")
+)
+
+# annotation: divide into clusters
+C1 <- c("c1", "c7", "c17", "c31", "c32", "c33", "c34", "c40")
+C2 <- c("c30", "c8", "c25", "c26", "c37", "c38", "c10", "c23")
+C3 <- c("c20", "c15", "c12", "c19", "c29", "c27", "c36", "c5", "c16", "c13", "c9", "c14", "c24", "c18", "c39", "c35", "c21", "c22", "c4", "c2", "c11", "c28")
+C4 <- c("c3", "c6")
+
+# create annotation df
+CNV_clusters <- data.frame(Clone = paste0("c", 1:40))
+
+CNV_clusters$Cluster <- ifelse(
+  CNV_clusters$Clone %in% C1, "C1",
+  ifelse(
+    CNV_clusters$Clone %in% C2, "C2",
+    ifelse(
+      CNV_clusters$Clone %in% C3, "C3",
+      "C4"
+    )
+  )
+)
+CNV_clusters <- CNV_clusters[match(rownames(mat_numeric), CNV_clusters$Clone), ]
+annotation.df <- coldata[c("Clone", "Ploidy")]
+annotation.df <- annotation.df %>%
+  left_join(CNV_clusters, join_by(Clone))
+annotation.df <- annotation.df[match(rownames(mat_numeric), annotation.df$Clone), ]
+
+cluster_colors <- c(
+  C1 = "#D99",  # orange
+  C2 = "#009E13",  # green
+  C3 = "#AC71A7",  # purple
+  C4 = "#D0E442"   # yellow
+)
+col_ha <- HeatmapAnnotation(
+  `CNV cluster` = annotation.df$Cluster,
+  Ploidy = annotation.df$Ploidy,
+  col = list(
+    `CNV cluster` = cluster_colors,
+    Ploidy = ploidy_cols
+  )
+)
+# draw heatmap
+png("OVERVIEW_lcgs.png", width = 600, height = 500)
+Heatmap(
+  t(mat_numeric),
+  show_row_dend = FALSE,
+  show_column_dend = TRUE,
+  col = col_fun,
+  column_split = annotation.df$Cluster,
+  top_annotation = col_ha,
+  name = "CNV",
+  heatmap_legend_param = list(
+    max_text_width = unit(10, "cm")
+  ),
+  show_column_names = T
+)
+dev.off()
+
+```
